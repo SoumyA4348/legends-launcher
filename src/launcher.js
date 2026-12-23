@@ -542,16 +542,24 @@ function isJarCorrupted(jarPath) {
 }
 
 // Runs `worker` over `items` with at most `limit` in flight; results keep input order.
+// After an error nothing new starts, but what is running gets to finish before this fails: a
+// download left behind would write to the same files as the player's next try.
 async function mapLimit(items, limit, worker) {
   const results = new Array(items.length);
+  const errors = [];
   let next = 0;
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
+    while (next < items.length && errors.length === 0) {
       const index = next++;
-      results[index] = await worker(items[index], index);
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (error) {
+        errors.push(error);
+      }
     }
   });
   await Promise.all(runners);
+  if (errors.length > 0) throw errors[0];
   return results;
 }
 

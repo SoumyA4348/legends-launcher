@@ -146,6 +146,20 @@ test("mapLimit preserves order and never exceeds the concurrency limit", async (
   assert.equal(peak, 3);
 });
 
+test("mapLimit only fails once nothing is running any more, so a next launch never meets the downloads of a failed one", async () => {
+  const started = [];
+  const finished = [];
+  const work = launcher.mapLimit([5, 40, 60, 5, 5], 3, async (ms, i) => {
+    started.push(i);
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    if (i !== 1) throw new Error(`lost connection ${i}`);
+    finished.push(i);
+  });
+  await assert.rejects(work, /lost connection 0/, "the first error is the one to show");
+  assert.deepEqual(started, [0, 1, 2], "nothing new starts after an error");
+  assert.deepEqual(finished, [1]);
+});
+
 test("launchMinecraft refuses to start without Microsoft auth", async () => {
   await assert.rejects(
     launcher.launchMinecraft({ version: "1.21.1", serverHost: "x" }, silentHooks()),
