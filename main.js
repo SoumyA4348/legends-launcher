@@ -5,6 +5,7 @@ const os = require("os");
 const { exec, execFile } = require("child_process");
 // msmc and discord-rpc are required where first used, so they don't delay the window.
 const { launchMinecraft, getInstanceDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
+const { guardClose } = require("./src/close-guard");
 const { listReleaseVersions } = require("./src/java");
 const { pingServer } = require("./src/server-status");
 const presence = require("./src/presence");
@@ -14,6 +15,7 @@ const skins = require("./src/skin");
 const { buildNewsItems } = require("./src/news");
 const { redactSecrets } = require("./src/redact");
 const review = require("./src/review");
+const { wireAutoUpdates } = require("./src/updater");
 
 // Public Aptabase app key (it ships inside the app either way); the env var overrides it.
 const APTABASE_APP_KEY = process.env.APTABASE_APP_KEY ?? "A-US-1329639096";
@@ -353,37 +355,31 @@ function initializeAutoUpdates() {
   }
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
-  let pendingVersion = null;
-  autoUpdater.on("update-available", (info) => {
-    pendingVersion = info.version;
-    sendToRenderer("launcher:update", { state: "downloading", version: info.version, percent: 0 });
+  wireAutoUpdates(autoUpdater, {
+    send: (payload) => sendToRenderer("launcher:update", payload),
+    status: sendStatus
   });
-  autoUpdater.on("download-progress", (progress) => {
-    sendToRenderer("launcher:update", {
-      state: "downloading",
-      version: pendingVersion,
-      percent: Math.round(progress.percent || 0)
-    });
-  });
-  autoUpdater.on("update-downloaded", (info) => {
-    sendToRenderer("launcher:update", { state: "ready", version: info.version });
-  });
-  autoUpdater.on("error", (error) => {
-    // Only the first line: the full stack is noise in the console.
-    sendStatus(`Update check failed: ${String(error.message).split("\n")[0]}`);
-  });
-  autoUpdater.checkForUpdates().catch(() => {});
-  // Players leave the launcher open for hours: look for new releases every few hours too.
-  setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), UPDATE_CHECK_INTERVAL_MS);
 }
-
-const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 function isGameRunning() {
   return Boolean(activeLauncher?.process && activeLauncher.process.exitCode === null);
 }
 
 // --- Window ---
+
+async function askToCloseBoth() {
+  restoreMainWindow(); // a minimized launcher would hide the question
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ["Keep playing", "Close both"],
+    defaultId: 0,
+    cancelId: 0,
+    title: "Close Legends Launcher",
+    message: "Minecraft is still running.",
+    detail: "Closing the launcher closes the game too. Save your world first so you don't lose anything."
+  });
+  return response === 1;
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -412,6 +408,7 @@ function createWindow() {
   });
 
   mainWindow.setMenu(null);
+  guardClose(mainWindow, { isGameRunning, ask: askToCloseBoth });
   mainWindow.once("ready-to-show", () => {
     mainWindow.show();
     // Discord and update checks aren't needed for the first frame: start them once visible.
@@ -510,7 +507,9 @@ function writeAccountStore(store) {
     const contents = safeStorage.isEncryptionAvailable()
       ? ENCRYPTED_PREFIX + safeStorage.encryptString(json).toString("base64")
       : json;
-    fs.writeFileSync(filePath, contents, "utf8");
+    // Written beside and swapped in, so a crash mid-save leaves the old file, not half a file.
+    fs.writeFileSync(`${filePath}.tmp`, contents, "utf8");
+    fs.renameSync(`${filePath}.tmp`, filePath);
   } catch (err) {
     console.error("[Auth] Error saving auth profile:", err.message);
   }
@@ -530,13 +529,18 @@ function clearAuthProfile() {
   writeAccountStore(accounts.removeAccount(store, store.active));
 }
 
+// Drops one saved account by id: by the time a refresh fails, another one may be active.
+function removeSavedAccount(uuid) {
+  writeAccountStore(accounts.removeAccount(readAccountStore(), uuid));
+}
+
 function isExpiringSoon(auth) {
   return Date.now() >= (auth.meta?.exp || 0) - 5 * 60 * 1000;
 }
 
-// One refresh at a time: the startup background refresh and a Play click share it,
+// One refresh per account at a time: the startup background refresh and a Play click share it,
 // instead of spending the same refresh token twice.
-let pendingRefresh = null;
+const pendingRefresh = new Map();
 
 async function ensureValidAuth(savedAuth) {
   if (!savedAuth) {
@@ -547,38 +551,54 @@ async function ensureValidAuth(savedAuth) {
     return { ok: true, profile: savedAuth };
   }
 
-  const refreshToken = savedAuth.meta?.refresh;
-  if (!refreshToken) {
-    clearAuthProfile();
+  if (!savedAuth.meta?.refresh) {
+    removeSavedAccount(savedAuth.uuid);
     return { ok: false, message: "Session expired. Please sign in again." };
   }
 
-  if (!pendingRefresh) {
-    pendingRefresh = refreshAuth(refreshToken).finally(() => {
-      pendingRefresh = null;
-    });
+  if (!pendingRefresh.has(savedAuth.uuid)) {
+    pendingRefresh.set(
+      savedAuth.uuid,
+      refreshAuth(savedAuth).finally(() => pendingRefresh.delete(savedAuth.uuid))
+    );
   }
-  return pendingRefresh;
+  return pendingRefresh.get(savedAuth.uuid);
 }
 
-async function refreshAuth(refreshToken) {
+// `retry: true` means the account is still saved and the same Play works once Microsoft answers.
+async function refreshAuth(savedAuth) {
   try {
     const msmc = require("msmc");
     const authManager = new msmc.Auth({ client_id: MS_CLIENT_ID, redirect: MS_REDIRECT_URI });
-    const xbox = await authManager.refresh(refreshToken);
+    const xbox = await authManager.refresh(savedAuth.meta.refresh);
     const mc = await xbox.getMinecraft();
     if (mc.isDemo()) {
-      clearAuthProfile();
+      removeSavedAccount(savedAuth.uuid);
       return { ok: false, message: "This Microsoft account does not own Minecraft." };
     }
     const refreshedMclc = mc.mclc(true);
     saveAuthProfile(refreshedMclc);
     return { ok: true, profile: refreshedMclc };
   } catch (err) {
-    console.error("[Auth] Token refresh failed:", err.message);
-    clearAuthProfile();
-    return { ok: false, message: "Session expired. Please sign in again." };
+    console.error("[Auth] Token refresh failed:", err?.ts || err?.message, err?.response?.status ?? "");
+    if (accounts.isSignInRejected(err)) {
+      removeSavedAccount(savedAuth.uuid);
+      return { ok: false, message: "Session expired. Please sign in again." };
+    }
+    return {
+      ok: false,
+      retry: true,
+      message: "Can't reach Microsoft to refresh your sign-in. Check your connection and try again."
+    };
   }
+}
+
+const publicProfile = (auth) => (auth ? { name: auth.name, uuid: auth.uuid } : null);
+
+// Microsoft refused the active session: show the account that took over, or none.
+function reportSignedOut(message) {
+  currentMclcUser = loadSavedAuthProfile();
+  sendToRenderer("launcher:signed-out", { message, profile: publicProfile(currentMclcUser) });
 }
 
 function loginWithMicrosoft(parentWindow) {
@@ -693,9 +713,11 @@ ipcMain.handle("launcher:auth-get", async () => {
   currentMclcUser = session;
   if (isExpiringSoon(session)) {
     ensureValidAuth(session).then((check) => {
-      currentMclcUser = check.ok ? check.profile : null;
-      if (!check.ok) {
-        sendToRenderer("launcher:signed-out", { message: check.message });
+      if (check.ok) {
+        currentMclcUser = check.profile;
+      } else if (!check.retry) {
+        // Offline keeps the account on screen; Play explains if it still can't refresh.
+        reportSignedOut(check.message);
       }
     });
   }
@@ -717,6 +739,7 @@ ipcMain.handle("launcher:auth-login", async () => {
       }
     };
   } catch (error) {
+    track("sign_in_failed", { reason: analytics.signInReason(error) });
     // msmc rejects with lexicon codes: a string, or { ts, response } for a failed HTTP call.
     let detail = typeof error === "string" ? error : error && (error.ts || error.message);
     if (error && error.response) {
@@ -922,17 +945,22 @@ ipcMain.handle("launcher:review-submit", async (_event, rating, comment) => {
   if (!id || !Number.isInteger(stars) || stars < 1 || stars > 5) {
     return { ok: false, message: "Sign in and pick a rating first." };
   }
+  const auth = await ensureValidAuth(currentMclcUser);
+  if (!auth.ok) {
+    return { ok: false, message: auth.message };
+  }
+  currentMclcUser = auth.profile;
+  const notConfirmed = "Mojang couldn't confirm your Minecraft account, so the review wasn't sent.";
   try {
-    const res = await fetch(REVIEWS_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        player: id,
-        rating: stars,
-        comment: String(comment || "").slice(0, 500),
-        version: require("./package.json").version
-      }),
-      signal: AbortSignal.timeout(10000)
+    // Mojang vouches for the player (see review.joinSession); the website gets the username only.
+    const serverId = review.newServerId();
+    await review.joinSession({ accessToken: auth.profile.access_token, uuid: auth.profile.uuid, serverId });
+    const res = await review.submitReview(REVIEWS_URL, {
+      username: auth.profile.name,
+      serverId,
+      rating: stars,
+      comment: String(comment || "").slice(0, 500),
+      version: require("./package.json").version
     });
     if (res.ok || res.status === 409) {
       const states = readReviewStates();
@@ -941,12 +969,21 @@ ipcMain.handle("launcher:review-submit", async (_event, rating, comment) => {
       if (res.ok) track("review_submitted", { rating: stars });
       return { ok: res.ok, already: res.status === 409 };
     }
+    const messages = {
+      403: notConfirmed,
+      429: "Too many reviews from your network today. Try again tomorrow."
+    };
+    return { ok: false, message: messages[res.status] || "Couldn't send your review. Try again later." };
+  } catch (error) {
     return {
       ok: false,
-      message: res.status === 429 ? "Too many reviews from your network today. Try again tomorrow." : "Couldn't send your review. Try again later."
+      message:
+        error.statusCode === 403
+          ? notConfirmed
+          : error.statusCode
+            ? "Couldn't send your review. Try again later."
+            : "Couldn't reach the review server. Check your connection."
     };
-  } catch (_error) {
-    return { ok: false, message: "Couldn't reach the review server. Check your connection." };
   }
 });
 
@@ -985,8 +1022,11 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
   if (!instanceId || instanceId === "default") {
     return { ok: false, message: "The default instance can't be deleted." };
   }
-  if (activeLauncher) {
-    return { ok: false, message: "Close Minecraft before deleting an instance." };
+  if (activeLauncher || launchPending) {
+    return {
+      ok: false,
+      message: launchPending ? "Wait for Minecraft to finish starting." : "Close Minecraft before deleting an instance."
+    };
   }
   let dir;
   try {
@@ -1001,12 +1041,30 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
     cancelId: 1,
     title: "Delete instance",
     message: `Delete "${String(name || instanceId).slice(0, 60)}"?`,
-    detail: "Its worlds, mods, screenshots and settings will be removed. This can't be undone."
+    detail: "Its worlds, mods, screenshots and settings move to the Recycle Bin, so you can still get your worlds back from there."
   });
   if (response !== 0) {
     return { ok: false, cancelled: true };
   }
-  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    if (fs.existsSync(dir)) await shell.trashItem(dir);
+  } catch (error) {
+    console.error("[Instance] Recycle Bin failed:", error);
+    // The bin can be turned off or too small for the folder: deleting for good takes a second yes.
+    const second = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      buttons: ["Delete permanently", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: "Delete instance",
+      message: "This instance couldn't be moved to the Recycle Bin.",
+      detail: "It may be too big, or a file in it may be open in another program. Delete it permanently instead? This can't be undone."
+    });
+    if (second.response !== 0) {
+      return { ok: false, cancelled: true };
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   return { ok: true };
 });
 
@@ -1053,7 +1111,23 @@ ipcMain.handle("launcher:install-update", () => {
 
 // --- Launch ---
 
+// True from Play until the game process exists. Preparing can take minutes, and a second launch
+// or deleting the instance meanwhile would race on the same files.
+let launchPending = false;
+
 ipcMain.handle("launcher:start", async (_event, launchConfig) => {
+  if (launchPending) {
+    return { ok: false, message: "Minecraft is already starting." };
+  }
+  launchPending = true;
+  try {
+    return await startLaunch(launchConfig);
+  } finally {
+    launchPending = false;
+  }
+});
+
+async function startLaunch(launchConfig) {
   if (activeLauncher) {
     const activeProcess = activeLauncher?.process;
     const isStillRunning = Boolean(activeProcess && activeProcess.exitCode === null);
@@ -1069,10 +1143,12 @@ ipcMain.handle("launcher:start", async (_event, launchConfig) => {
     const saved = loadSavedAuthProfile();
     if (saved) {
       const valid = await ensureValidAuth(saved);
-      if (valid.ok) {
-        authToUse = valid.profile;
-        currentMclcUser = valid.profile;
+      if (!valid.ok) {
+        if (!valid.retry) reportSignedOut(valid.message);
+        return { ok: false, message: valid.message };
       }
+      authToUse = valid.profile;
+      currentMclcUser = valid.profile;
     }
   }
 
@@ -1085,6 +1161,7 @@ ipcMain.handle("launcher:start", async (_event, launchConfig) => {
 
   const freshCheck = await ensureValidAuth(authToUse);
   if (!freshCheck.ok) {
+    if (!freshCheck.retry) reportSignedOut(freshCheck.message);
     return {
       ok: false,
       message: freshCheck.message || "Authentication expired. Please sign in again."
@@ -1178,6 +1255,10 @@ ipcMain.handle("launcher:start", async (_event, launchConfig) => {
           // If no recognisable "game started" log line appears, assume in-game after 20s.
           inGameFallbackTimer = setTimeout(markInGame, 20000);
         }
+      },
+      onSkipped: (items) => {
+        const { instanceId, version, launchProfile } = launchConfig;
+        sendToRenderer("launcher:skipped", { instanceId, version, launchProfile, items });
       },
       onStatus: (message) => {
         sendStatus(message);
@@ -1277,4 +1358,4 @@ ipcMain.handle("launcher:start", async (_event, launchConfig) => {
     sendPhase("error", message);
     return { ok: false, message };
   }
-});
+}

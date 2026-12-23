@@ -136,6 +136,8 @@ document.querySelectorAll(".nav-btn").forEach((btn) => btn.addEventListener("cli
 // ---------- Settings ----------
 const SETTINGS_KEY = "legends_launcher_settings";
 const LAUNCHED_KEY = "legends_launcher_launched_versions";
+// No saved settings yet: the version and memory start from what suits this PC.
+let firstRun = false;
 
 function getProfile() {
   return profileInputs.find((input) => input.checked)?.value || "competitive";
@@ -167,8 +169,26 @@ function normalizeInstance(raw) {
         name: String(mod.name || mod.slug),
         type: CONTENT_INFO[mod.type] ? mod.type : "mod",
         iconUrl: String(mod.iconUrl || "").startsWith("https://cdn.modrinth.com/") ? mod.iconUrl : ""
-      }))
+      })),
+    // What the last launch left out, and the version and profile it was launched with.
+    skipped: {
+      version: raw.skipped?.version,
+      launchProfile: raw.skipped?.launchProfile,
+      items: (Array.isArray(raw.skipped?.items) ? raw.skipped.items : []).filter((item) => item && typeof item.slug === "string")
+    }
   };
+}
+
+function skippedItems(instance) {
+  const { version, launchProfile, items } = instance.skipped;
+  return version === instance.version && launchProfile === instance.launchProfile ? items : [];
+}
+
+function skippedNote(instance, type) {
+  const names = skippedItems(instance).filter((item) => !type || item.type === type).map((item) => item.name);
+  if (!names.length) return "";
+  const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
+  return `Left out (no ${instance.version} build): ${names.slice(0, 3).join(", ")}${more}.`;
 }
 
 function currentInstance() {
@@ -178,7 +198,9 @@ function currentInstance() {
 function loadSettings() {
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    const stored = localStorage.getItem(SETTINGS_KEY);
+    firstRun = stored === null;
+    saved = JSON.parse(stored || "{}");
   } catch (_error) {
     // corrupted storage: keep defaults
   }
@@ -494,9 +516,11 @@ function renderMyMods() {
   $("myModsTitle").textContent = `Your ${info.title}`;
   $("findModsTitle").textContent = `Find ${info.title}`;
   $("myModsEmpty").textContent = info.empty;
+  const skipped = new Set(skippedItems(instance).map((item) => item.slug));
   const rows = instance.extraMods.filter((mod) => mod.type === contentType).map((mod) =>
-    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: mod.slug }, makeButton("Remove", () => {
+    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: skipped.has(mod.slug) ? `Left out: no ${instance.version} build` : mod.slug }, makeButton("Remove", () => {
       instance.extraMods = instance.extraMods.filter((m) => m.slug !== mod.slug);
+      instance.skipped.items = instance.skipped.items.filter((item) => item.slug !== mod.slug);
       onModsChanged();
     }))
   );
@@ -508,10 +532,14 @@ function renderMyMods() {
     ? `Extra Modrinth mods${where}. They install on top of the ${PROFILE_INFO[instance.launchProfile].label} profile on your next launch.`
     : `Modrinth ${info.plural}${where}. They install on your next launch${contentType === "shader" ? ", along with Iris" : ""}.`;
   const notice = $("modsNotice");
-  notice.hidden = contentType === "resourcepack" || !isLegacyVersion(instance.version);
-  notice.textContent = contentType === "shader"
-    ? `Shaders need Fabric. Switch this instance to 1.16.5 or newer to use them.`
-    : `Minecraft ${instance.version} has no Fabric mods. Switch this instance to 1.14 or newer to use them.`;
+  if (contentType === "resourcepack" || !isLegacyVersion(instance.version)) {
+    notice.textContent = skippedNote(instance, contentType);
+  } else {
+    notice.textContent = contentType === "shader"
+      ? `Shaders need Fabric. Switch this instance to 1.16.5 or newer to use them.`
+      : `Minecraft ${instance.version} has no Fabric mods. Switch this instance to 1.14 or newer to use them.`;
+  }
+  notice.hidden = !notice.textContent;
 }
 
 function renderModResults() {
@@ -610,6 +638,12 @@ function applyVersions(result) {
     fragment.appendChild(option);
   }
   versionList.replaceChildren(fragment);
+  // Not saved here: until the player changes a setting or presses Play, every start picks the newest.
+  if (firstRun && result.latest && versionInput.value === versionInput.defaultValue) {
+    versionInput.defaultValue = versionInput.value = result.latest;
+    currentInstance().version = result.latest;
+    renderSummary();
+  }
   renderValidation();
 }
 
@@ -626,6 +660,7 @@ async function loadSystemInfo() {
   const max = Math.max(2048, Math.min(16384, Math.floor((total - 2048) / 512) * 512));
   const recommended = total >= 16000 ? 6144 : total >= 8000 ? 4096 : 3072;
   memoryInput.max = String(max);
+  if (firstRun && memoryInput.value === memoryInput.defaultValue) memoryInput.value = String(recommended);
   if (Number(memoryInput.value) > max) memoryInput.value = String(max);
   memoryHint.textContent = `This PC has ${formatMemory(total)}. Recommended: ${formatMemory(Math.min(recommended, max))}.`;
   renderSummary();
@@ -828,9 +863,10 @@ async function handleLogout() {
   applyAccountResult(result || { ok: true, profile: null }, "");
 }
 
-// The saved session is shown at once; if its background refresh fails, sign the player out.
-api.onSignedOut(({ message }) => {
-  currentAuth = null;
+// The saved session is shown at once; if Microsoft refuses its refresh, that account is signed
+// out and the next saved one (if any) takes over.
+api.onSignedOut(({ message, profile }) => {
+  currentAuth = profile || null;
   setStatus(message || "Session expired. Sign in again to play.", "error");
   renderAccount();
   renderPlayButton();
@@ -951,7 +987,7 @@ function setPhase(next, message, crashReport = false) {
   if (next === "preparing") resetProgress();
   if (next === "running") {
     markVersionLaunched(versionInput.value.trim());
-    setStatus(message || "Minecraft is running. Have fun!", "ok");
+    setStatus(`${message || "Minecraft is running. Have fun!"} ${skippedNote(currentInstance())}`.trim(), "ok");
   } else if (next === "error") {
     setStatus(message || "Launch failed. Open the console for details.", "error");
     toast(message || "Launch failed.", true);
@@ -967,6 +1003,18 @@ api.onPhase(({ phase: next, message, crashReport }) => {
   // "preparing" is set locally the moment Play is clicked.
   if (next !== "preparing") setPhase(next, message, crashReport);
 });
+
+// Mods and packs with no build for this version are left out of the launch: say which.
+api.onSkipped(({ instanceId, ...skipped }) => {
+  const instance = instances.find((i) => i.id === instanceId);
+  if (!instance) return;
+  instance.skipped = skipped;
+  saveSettings();
+  renderMyMods();
+});
+
+// Closing the launcher mid-game ends the session: count its playtime first.
+window.addEventListener("pagehide", creditPlaytime);
 
 crashBtn.addEventListener("click", async () => {
   const result = await api.openCrashReport().catch(() => null);
@@ -1061,7 +1109,9 @@ async function refreshServerStatus() {
   if (status.online) {
     $("serverStateText").textContent = "Online";
     $("serverPlayers").textContent =
-      status.playersOnline != null ? `${status.playersOnline.toLocaleString()} / ${status.playersMax.toLocaleString()}` : "—";
+      status.playersOnline != null && status.playersMax != null
+        ? `${status.playersOnline.toLocaleString()} / ${status.playersMax.toLocaleString()}`
+        : "—";
     $("serverPing").textContent = `${status.latencyMs} ms`;
     if (status.favicon) $("serverIcon").src = status.favicon;
     else $("serverIcon").removeAttribute("src");
@@ -1145,7 +1195,8 @@ $("copyLogs").addEventListener("click", async () => {
 // ---------- Updates ----------
 api.onUpdate(({ state, version, percent }) => {
   const banner = $("updateBanner");
-  banner.classList.add("visible");
+  // A failed download is retried in the background; hide the banner until it comes back.
+  banner.classList.toggle("visible", state !== "failed");
   if (state === "ready") {
     $("updateText").textContent = `Legends Launcher ${version} is ready to install.`;
     $("updateBtn").hidden = false;

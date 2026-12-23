@@ -5,6 +5,9 @@ const https = require("https");
 const { app } = require("electron");
 const java = require("./java");
 const { VerifiedCache } = require("./verified-cache");
+const { createChaos } = require("./chaos");
+const { withRetry } = require("./retry");
+const { beginBorderless, endBorderless, makeBorderless } = require("./borderless");
 
 const PARKOUR_SPEEDRUNNER_MODS = [
   { projects: ["fabric-api", "legacy-fabric-api"], name: "Fabric API" },
@@ -246,7 +249,20 @@ function normalizeLaunchProfile(value) {
   return normalized === "full" ? "full" : "competitive";
 }
 
+// LEGENDS_CHAOS=<rate> makes a share of requests fail on purpose (see chaos.js).
+const chaos = createChaos();
+
+const chaosRequestJson = chaos.wrap("fetchJson", requestJson);
 function fetchJson(url, timeoutMs = 15000) {
+  return withRetry(() => chaosRequestJson(url, timeoutMs));
+}
+
+const chaosRequestFile = chaos.wrap("downloadFile", requestFile);
+function downloadFile(url, destinationPath, { retries = 2, ...options } = {}) {
+  return withRetry(() => chaosRequestFile(url, destinationPath, options), { attempts: retries + 1 });
+}
+
+function requestJson(url, timeoutMs) {
   return new Promise((resolve, reject) => {
     // Modrinth asks API clients to identify themselves.
     const req = https.get(url, { headers: { "User-Agent": "SoumyA4348/legends-launcher" } }, (response) => {
@@ -277,7 +293,7 @@ function fetchJson(url, timeoutMs = 15000) {
   });
 }
 
-function downloadFile(url, destinationPath, { maxRedirects = 5, onProgress = null } = {}) {
+function requestFile(url, destinationPath, { maxRedirects = 5, onProgress = null, timeoutMs = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     if (maxRedirects <= 0) {
       reject(new Error(`Too many redirects when downloading ${url}`));
@@ -303,7 +319,7 @@ function downloadFile(url, destinationPath, { maxRedirects = 5, onProgress = nul
         cleanup();
         response.resume();
         const redirectUrl = new URL(response.headers.location, url).toString();
-        downloadFile(redirectUrl, destinationPath, { maxRedirects: maxRedirects - 1, onProgress })
+        requestFile(redirectUrl, destinationPath, { maxRedirects: maxRedirects - 1, onProgress, timeoutMs })
           .then(resolve)
           .catch(reject);
         return;
@@ -312,9 +328,17 @@ function downloadFile(url, destinationPath, { maxRedirects = 5, onProgress = nul
       if (response.statusCode && response.statusCode >= 400) {
         cleanup();
         response.resume();
-        reject(new Error(`Download failed (${response.statusCode}) for ${url}`));
+        const error = new Error(`Download failed (${response.statusCode}) for ${url}`);
+        error.statusCode = response.statusCode;
+        reject(error);
         return;
       }
+
+      // A connection cut mid-body never reaches "finish"; without this the launch hangs.
+      response.on("error", (error) => {
+        cleanup();
+        reject(error);
+      });
 
       if (onProgress) {
         const total = Number.parseInt(response.headers["content-length"], 10) || 0;
@@ -341,6 +365,10 @@ function downloadFile(url, destinationPath, { maxRedirects = 5, onProgress = nul
           }
         });
       });
+    });
+
+    request.setTimeout(timeoutMs, () => {
+      request.destroy(new Error(`Download stalled for ${timeoutMs}ms: ${url}`));
     });
 
     request.on("error", (error) => {
@@ -540,13 +568,17 @@ async function ensureMods(version, gameDir, hooks, modsList) {
 
   const fileNames = [];
   const installedProjects = new Set();
+  // Only mods on the list are reported as left out. Mods also name libraries that are only for Forge.
+  const libraryHooks = { ...hooks, onSkip: undefined };
   let queue = modsList;
 
   // Each round resolves its mods first, so two names for the same Modrinth project
   // (e.g. a profile mod the user also added) download once. Required dependencies
   // the resolved versions declare are queued for the next round.
   for (let round = 0; round < MAX_DEPENDENCY_ROUNDS && queue.length > 0; round++) {
-    const resolved = await mapLimit(queue, MOD_CONCURRENCY, (mod) => resolveMod(mod, { version, loaders, hooks }));
+    const resolved = await mapLimit(queue, MOD_CONCURRENCY, (mod) =>
+      resolveMod(mod, { version, loaders, hooks: round === 0 ? hooks : libraryHooks })
+    );
     const toInstall = [];
     for (const entry of resolved) {
       if (!entry || installedProjects.has(entry.projectId)) {
@@ -581,7 +613,9 @@ async function ensureMods(version, gameDir, hooks, modsList) {
   return fileNames;
 }
 
-// Finds the newest Modrinth file for one mod. Returns null when there is no compatible build.
+const skippedItem = (item) => ({ slug: item.projects[0], name: item.name, type: item.type || "mod" });
+
+// Finds the newest stable Modrinth file for one mod. Returns null when there is no compatible build.
 async function resolveMod(mod, { version, loaders, hooks }) {
   hooks.onStatus(`Resolving mod: ${mod.name}...`);
   let modVersions = null;
@@ -610,10 +644,13 @@ async function resolveMod(mod, { version, loaders, hooks }) {
   }
   if (!Array.isArray(modVersions) || modVersions.length === 0) {
     hooks.onStatus(`Skipped ${mod.name}: no Fabric build for ${version}.`);
+    hooks.onSkip?.(skippedItem(mod));
     return null;
   }
 
-  const selectedVersion = modVersions[0];
+  // Newest first. A beta, then an alpha, only when this version has nothing stable.
+  const newest = (type) => modVersions.find((entry) => entry.version_type === type);
+  const selectedVersion = newest("release") || newest("beta") || modVersions[0];
   const files = Array.isArray(selectedVersion.files) ? selectedVersion.files : [];
   const fileMeta = files.find((entry) => entry.primary) || files[0];
 
@@ -678,16 +715,30 @@ function readManagedModsState(minecraftRoot) {
       mcVersion: parsed.mcVersion || null,
       fabricVersion: parsed.fabricVersion || null,
       files: Array.isArray(parsed.files) ? parsed.files : [],
-      ...(parsed.modsKey ? { modsKey: parsed.modsKey, resolvedAt: Number(parsed.resolvedAt) || 0 } : {})
+      ...(parsed.modsKey
+        ? {
+            modsKey: parsed.modsKey,
+            resolvedAt: Number(parsed.resolvedAt) || 0,
+            skipped: (Array.isArray(parsed.skipped) ? parsed.skipped : []).filter(
+              (item) => typeof item?.slug === "string" && typeof item.name === "string"
+            )
+          }
+        : {})
     };
   } catch (_error) {
     return { mcVersion: null, fabricVersion: null, files: [] };
   }
 }
 
+// Swapped in whole: this list is how the launcher tells its own jars from the player's.
 function writeManagedModsState(minecraftRoot, state) {
   const statePath = path.join(minecraftRoot, MANAGED_MODS_STATE_FILE);
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+  fs.writeFileSync(`${statePath}.tmp`, JSON.stringify(state, null, 2), "utf8");
+  fs.renameSync(`${statePath}.tmp`, statePath);
+}
+
+function managedModNames(minecraftRoot) {
+  return new Set(readManagedModsState(minecraftRoot).files.map((file) => path.basename(String(file))));
 }
 
 function walkDir(dir, ext, results = []) {
@@ -753,10 +804,16 @@ function validateAndRepairMods(minecraftRoot, hooks, cache = null) {
   }
 
   const jars = walkDir(modsDir, ".jar");
+  const managed = managedModNames(minecraftRoot);
   let deletedCount = 0;
 
   for (const jarPath of jars) {
     if (isJarCorruptedCached(jarPath, cache)) {
+      // Only the launcher's own jars are deleted (they download again); a player's jar is theirs.
+      if (path.dirname(jarPath) !== modsDir || !managed.has(path.basename(jarPath))) {
+        hooks.onStatus(`Your mod ${path.basename(jarPath)} looks damaged, so Minecraft may not start with it.`);
+        continue;
+      }
       try {
         fs.rmSync(jarPath, { force: true });
         hooks.onStatus(`Removed corrupted mod: ${path.basename(jarPath)}`);
@@ -772,6 +829,8 @@ function validateAndRepairMods(minecraftRoot, hooks, cache = null) {
   }
 }
 
+// Removes jars this launcher installed earlier that the new mod list no longer has. Mods the
+// player dropped into the folder themselves are never touched.
 function pruneManagedMods(minecraftRoot, selectedFiles, hooks) {
   const selectedSet = new Set(selectedFiles);
   const modsDir = path.join(minecraftRoot, "mods");
@@ -787,11 +846,12 @@ function pruneManagedMods(minecraftRoot, selectedFiles, hooks) {
     return;
   }
 
+  const managed = managedModNames(minecraftRoot);
   for (const fileName of existingFiles) {
     if (!fileName.endsWith(".jar")) {
       continue;
     }
-    if (!selectedSet.has(fileName)) {
+    if (managed.has(fileName) && !selectedSet.has(fileName)) {
       const filePath = path.join(modsDir, fileName);
       try {
         fs.rmSync(filePath, { force: true });
@@ -944,9 +1004,12 @@ async function prepareModdedProfile(version, minecraftRoot, gameDir, mods, hooks
     fs.existsSync(path.join(minecraftRoot, "versions", cachedProfile, `${cachedProfile}.json`)) &&
     // basename: never let a tampered state file point outside the mods folder
     prevState.files.every((file) => fs.existsSync(path.join(modsDir, path.basename(String(file)))));
+  // Skipped mods are saved with the list, so a launch from disk still reports them.
+  const reportSkipped = (items) => items.forEach((item) => hooks.onSkip?.(item));
 
   if (cacheUsable && Date.now() - prevState.resolvedAt < MOD_RECHECK_MS) {
     hooks.onStatus(`Fabric and ${prevState.files.length} mods are up to date.`);
+    reportSkipped(prevState.skipped);
     return cachedProfile;
   }
 
@@ -965,15 +1028,18 @@ async function prepareModdedProfile(version, minecraftRoot, gameDir, mods, hooks
       }
     }
 
-    const files = await ensureMods(version, gameDir, hooks, mods);
+    const skipped = [];
+    const files = await ensureMods(version, gameDir, { ...hooks, onSkip: (item) => skipped.push(item) }, mods);
     pruneManagedMods(gameDir, files, hooks);
-    writeManagedModsState(gameDir, { mcVersion: version, fabricVersion, files, modsKey, resolvedAt: Date.now() });
+    writeManagedModsState(gameDir, { mcVersion: version, fabricVersion, files, modsKey, resolvedAt: Date.now(), skipped });
+    reportSkipped(skipped);
     return fabricProfile;
   } catch (error) {
     if (!cacheUsable || error.code === "NO_FABRIC") {
       throw error;
     }
     hooks.onStatus(`Couldn't check for mod updates (${error.message}). Launching with your installed mods.`);
+    reportSkipped(prevState.skipped);
     return cachedProfile;
   }
 }
@@ -983,12 +1049,14 @@ async function launchMinecraft(config, hooks) {
   const launcher = new Client();
   let minecraftProcess = null;
   let hasExited = false;
+  let borderlessDir = null;
   const startedAt = Date.now();
   const exitOnce = (message, code = 0) => {
     if (hasExited) {
       return;
     }
     hasExited = true;
+    if (borderlessDir) endBorderless(borderlessDir);
     // Look for the report before the status line, so the error can link to it.
     const crashReport = code ? findLatestCrashReport(getInstanceDir(config?.instanceId), startedAt) : null;
     if (message) {
@@ -1013,7 +1081,7 @@ async function launchMinecraft(config, hooks) {
   const extraContent = sanitizeExtraMods(config?.extraMods);
   const extraMods = extraContent.filter((item) => item.type === "mod");
   const packs = extraContent.filter((item) => item.type !== "mod");
-  const gameWindow = sanitizeGameWindow(config?.gameWindow);
+  let gameWindow = sanitizeGameWindow(config?.gameWindow);
 
   const onProgress = hooks.onProgress || (() => {});
 
@@ -1025,6 +1093,11 @@ async function launchMinecraft(config, hooks) {
   const gameDir = getInstanceDir(config?.instanceId);
   fs.mkdirSync(minecraftRoot, { recursive: true });
   fs.mkdirSync(gameDir, { recursive: true });
+  // Fullscreen starts windowed and goes borderless once the window is up (see borderless.js).
+  if (process.platform === "win32" && beginBorderless(gameDir, gameWindow?.fullscreen)) {
+    borderlessDir = gameDir;
+    gameWindow = gameWindow?.width ? { ...gameWindow, fullscreen: false } : null;
+  }
 
   // Java first: it is the one prerequisite players most often lack.
   onProgress({ stage: "java", label: "Checking Java", current: 0, total: 0 });
@@ -1035,6 +1108,9 @@ async function launchMinecraft(config, hooks) {
   };
 
   const legacy = isLegacyVersion(version);
+  // Mods and packs with no build for this version, reported to the player in one go.
+  const skipped = [];
+  const contentHooks = { ...hooks, onSkip: (item) => skipped.push(item) };
 
   const profileMods =
     launchProfile === "full" && installParkourPack ? PARKOUR_SPEEDRUNNER_MODS : COMPETITIVE_MODS;
@@ -1076,7 +1152,7 @@ async function launchMinecraft(config, hooks) {
     }
 
     try {
-      launchVersion.custom = await prepareModdedProfile(version, minecraftRoot, gameDir, uniqueMods, hooks);
+      launchVersion.custom = await prepareModdedProfile(version, minecraftRoot, gameDir, uniqueMods, contentHooks);
       if (installFpsHud) {
         hooks.onStatus("FPS overlay installed.");
       }
@@ -1086,6 +1162,7 @@ async function launchMinecraft(config, hooks) {
         throw error;
       }
       hooks.onStatus(`Fabric doesn't support Minecraft ${version} yet — launching vanilla without mods.`);
+      skipped.push(...[...uniqueMods, ...packs.filter((pack) => pack.type === "shader")].map(skippedItem));
       pruneManagedMods(gameDir, [], hooks);
       writeManagedModsState(gameDir, { mcVersion: version, fabricVersion: null, files: [] });
     }
@@ -1096,10 +1173,11 @@ async function launchMinecraft(config, hooks) {
 
   // Packs never block a launch: offline, the game starts with what's already installed.
   try {
-    await ensurePacks(version, gameDir, packs, hooks, { modded: Boolean(launchVersion.custom) });
+    await ensurePacks(version, gameDir, packs, contentHooks, { modded: Boolean(launchVersion.custom) });
   } catch (error) {
     hooks.onStatus(`Couldn't update resource packs or shaders (${error.message}). Launching anyway.`);
   }
+  hooks.onSkipped?.(skipped);
 
   forcePerformanceVideoSettings(gameDir, hooks);
 
@@ -1179,6 +1257,7 @@ async function launchMinecraft(config, hooks) {
       exitOnce("Launch error: Minecraft process did not start.");
       throw new Error("Minecraft process did not start.");
     }
+    if (borderlessDir) makeBorderless(minecraftProcess.pid);
 
     minecraftProcess.on("close", () => {
       exitOnce("Minecraft closed.");
@@ -1231,5 +1310,6 @@ module.exports = {
   prepareModdedProfile,
   useVerifiedCacheForMclc,
   readManagedModsState,
-  pruneManagedMods
+  pruneManagedMods,
+  validateAndRepairMods
 };
