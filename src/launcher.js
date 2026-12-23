@@ -67,10 +67,12 @@ function sanitizePort(value) {
   return parsed;
 }
 
+const MIN_MEMORY_MB = 1024;
+
 function sanitizeMemoryMb(value) {
   const parsed = Number.parseInt(String(value), 10);
-  if (Number.isNaN(parsed) || parsed < 1024 || parsed > 32768) {
-    throw new Error("Memory must be between 1024 and 32768 MB.");
+  if (Number.isNaN(parsed) || parsed < MIN_MEMORY_MB || parsed > 32768) {
+    throw new Error(`Memory must be between ${MIN_MEMORY_MB} and 32768 MB.`);
   }
   return parsed;
 }
@@ -1186,9 +1188,11 @@ async function launchMinecraft(config, hooks) {
     root: minecraftRoot,
     version: launchVersion,
     ...(javaPath ? { javaPath } : {}),
+    // Windows sets the minimum aside as soon as the game starts, so a full PC refused to start it
+    // when this was the whole limit. Java takes more as the game needs it.
     memory: {
       max: `${maxMemoryMb}M`,
-      min: `${maxMemoryMb}M`
+      min: `${MIN_MEMORY_MB}M`
     },
     customArgs: [
       "-XX:+UnlockExperimentalVMOptions",

@@ -12,12 +12,14 @@ const java = require("../src/java");
 // The real launcher.js against a local stand-in for Modrinth and Fabric, with a fake game.
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "legends-skipped-"));
 process.env.LEGENDS_DATA_DIR = dataDir;
+let gameOptions = null; // what the last launch gave the fake game
 const stubs = {
   electron: { app: { getPath: () => dataDir } },
   "./java": { ...java, getRequiredJavaMajor: async () => 25, findJava: () => "java.exe" },
   "minecraft-launcher-core": {
     Client: class extends EventEmitter {
-      async launch() {
+      async launch(options) {
+        gameOptions = options;
         return new EventEmitter();
       }
     }
@@ -179,4 +181,12 @@ test("with no Fabric for a version, every mod and shader counts as left out", as
   const slugs = skipped.map((entry) => entry.slug);
   for (const slug of ["fabric-api", "sodium", "zoomify", "complementary"]) assert.ok(slugs.includes(slug), slug);
   assert.equal(new Set(slugs).size, slugs.length, "each one is listed once");
+});
+
+test("Minecraft starts with little memory and grows to the player's limit", async () => {
+  builds = {};
+  await launch({ instanceId: "memory", maxMemoryMb: 8192 });
+  assert.deepEqual(gameOptions.memory, { min: "1024M", max: "8192M" });
+  await launch({ instanceId: "memory", maxMemoryMb: 1024 });
+  assert.deepEqual(gameOptions.memory, { min: "1024M", max: "1024M" }, "never above the limit");
 });
