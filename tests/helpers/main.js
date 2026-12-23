@@ -59,7 +59,7 @@ function loadMain(stubs = {}) {
       return [];
     }
   }
-  return { handlers, storePath, saveAccounts, savedIds };
+  return { electron, handlers, storePath, saveAccounts, savedIds };
 }
 
 module.exports = { loadMain };

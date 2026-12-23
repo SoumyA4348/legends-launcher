@@ -1040,12 +1040,30 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
     cancelId: 1,
     title: "Delete instance",
     message: `Delete "${String(name || instanceId).slice(0, 60)}"?`,
-    detail: "Its worlds, mods, screenshots and settings will be removed. This can't be undone."
+    detail: "Its worlds, mods, screenshots and settings move to the Recycle Bin, so you can still get your worlds back from there."
   });
   if (response !== 0) {
     return { ok: false, cancelled: true };
   }
-  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    if (fs.existsSync(dir)) await shell.trashItem(dir);
+  } catch (error) {
+    console.error("[Instance] Recycle Bin failed:", error);
+    // The bin can be turned off or too small for the folder: deleting for good takes a second yes.
+    const second = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      buttons: ["Delete permanently", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: "Delete instance",
+      message: "This instance couldn't be moved to the Recycle Bin.",
+      detail: "It may be too big, or a file in it may be open in another program. Delete it permanently instead? This can't be undone."
+    });
+    if (second.response !== 0) {
+      return { ok: false, cancelled: true };
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   return { ok: true };
 });
 
