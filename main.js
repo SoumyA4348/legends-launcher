@@ -5,6 +5,7 @@ const os = require("os");
 const { exec, execFile } = require("child_process");
 // msmc and discord-rpc are required where first used, so they don't delay the window.
 const { launchMinecraft, getInstanceDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
+const { guardClose } = require("./src/close-guard");
 const { listReleaseVersions } = require("./src/java");
 const { pingServer } = require("./src/server-status");
 const presence = require("./src/presence");
@@ -366,6 +367,20 @@ function isGameRunning() {
 
 // --- Window ---
 
+async function askToCloseBoth() {
+  restoreMainWindow(); // a minimized launcher would hide the question
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ["Keep playing", "Close both"],
+    defaultId: 0,
+    cancelId: 0,
+    title: "Close Legends Launcher",
+    message: "Minecraft is still running.",
+    detail: "Closing the launcher closes the game too. Save your world first so you don't lose anything."
+  });
+  return response === 1;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1080,
@@ -393,6 +408,7 @@ function createWindow() {
   });
 
   mainWindow.setMenu(null);
+  guardClose(mainWindow, { isGameRunning, ask: askToCloseBoth });
   mainWindow.once("ready-to-show", () => {
     mainWindow.show();
     // Discord and update checks aren't needed for the first frame: start them once visible.

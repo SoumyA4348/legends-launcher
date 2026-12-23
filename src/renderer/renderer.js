@@ -1013,6 +1013,9 @@ api.onSkipped(({ instanceId, ...skipped }) => {
   renderMyMods();
 });
 
+// Closing the launcher mid-game ends the session: count its playtime first.
+window.addEventListener("pagehide", creditPlaytime);
+
 crashBtn.addEventListener("click", async () => {
   const result = await api.openCrashReport().catch(() => null);
   if (!result?.ok) toast(result?.message || "Could not open the crash report.", true);
