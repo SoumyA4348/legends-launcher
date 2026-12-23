@@ -1221,6 +1221,10 @@ async function startLaunch(launchConfig) {
           inGameFallbackTimer = setTimeout(markInGame, 20000);
         }
       },
+      onSkipped: (items) => {
+        const { instanceId, version, launchProfile } = launchConfig;
+        sendToRenderer("launcher:skipped", { instanceId, version, launchProfile, items });
+      },
       onStatus: (message) => {
         sendStatus(message);
 

@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("launcherApi", {
   onLog: (callback) => subscribe("launcher:log", callback),
   onProgress: (callback) => subscribe("launcher:progress", callback),
   onPhase: (callback) => subscribe("launcher:phase", callback),
+  onSkipped: (callback) => subscribe("launcher:skipped", callback),
   onUpdate: (callback) => subscribe("launcher:update", callback),
   onSignedOut: (callback) => subscribe("launcher:signed-out", callback)
 });

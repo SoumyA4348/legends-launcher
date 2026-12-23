@@ -169,8 +169,26 @@ function normalizeInstance(raw) {
         name: String(mod.name || mod.slug),
         type: CONTENT_INFO[mod.type] ? mod.type : "mod",
         iconUrl: String(mod.iconUrl || "").startsWith("https://cdn.modrinth.com/") ? mod.iconUrl : ""
-      }))
+      })),
+    // What the last launch left out, and the version and profile it was launched with.
+    skipped: {
+      version: raw.skipped?.version,
+      launchProfile: raw.skipped?.launchProfile,
+      items: (Array.isArray(raw.skipped?.items) ? raw.skipped.items : []).filter((item) => item && typeof item.slug === "string")
+    }
   };
+}
+
+function skippedItems(instance) {
+  const { version, launchProfile, items } = instance.skipped;
+  return version === instance.version && launchProfile === instance.launchProfile ? items : [];
+}
+
+function skippedNote(instance, type) {
+  const names = skippedItems(instance).filter((item) => !type || item.type === type).map((item) => item.name);
+  if (!names.length) return "";
+  const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
+  return `Left out (no ${instance.version} build): ${names.slice(0, 3).join(", ")}${more}.`;
 }
 
 function currentInstance() {
@@ -498,9 +516,11 @@ function renderMyMods() {
   $("myModsTitle").textContent = `Your ${info.title}`;
   $("findModsTitle").textContent = `Find ${info.title}`;
   $("myModsEmpty").textContent = info.empty;
+  const skipped = new Set(skippedItems(instance).map((item) => item.slug));
   const rows = instance.extraMods.filter((mod) => mod.type === contentType).map((mod) =>
-    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: mod.slug }, makeButton("Remove", () => {
+    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: skipped.has(mod.slug) ? `Left out: no ${instance.version} build` : mod.slug }, makeButton("Remove", () => {
       instance.extraMods = instance.extraMods.filter((m) => m.slug !== mod.slug);
+      instance.skipped.items = instance.skipped.items.filter((item) => item.slug !== mod.slug);
       onModsChanged();
     }))
   );
@@ -512,10 +532,14 @@ function renderMyMods() {
     ? `Extra Modrinth mods${where}. They install on top of the ${PROFILE_INFO[instance.launchProfile].label} profile on your next launch.`
     : `Modrinth ${info.plural}${where}. They install on your next launch${contentType === "shader" ? ", along with Iris" : ""}.`;
   const notice = $("modsNotice");
-  notice.hidden = contentType === "resourcepack" || !isLegacyVersion(instance.version);
-  notice.textContent = contentType === "shader"
-    ? `Shaders need Fabric. Switch this instance to 1.16.5 or newer to use them.`
-    : `Minecraft ${instance.version} has no Fabric mods. Switch this instance to 1.14 or newer to use them.`;
+  if (contentType === "resourcepack" || !isLegacyVersion(instance.version)) {
+    notice.textContent = skippedNote(instance, contentType);
+  } else {
+    notice.textContent = contentType === "shader"
+      ? `Shaders need Fabric. Switch this instance to 1.16.5 or newer to use them.`
+      : `Minecraft ${instance.version} has no Fabric mods. Switch this instance to 1.14 or newer to use them.`;
+  }
+  notice.hidden = !notice.textContent;
 }
 
 function renderModResults() {
@@ -963,7 +987,7 @@ function setPhase(next, message, crashReport = false) {
   if (next === "preparing") resetProgress();
   if (next === "running") {
     markVersionLaunched(versionInput.value.trim());
-    setStatus(message || "Minecraft is running. Have fun!", "ok");
+    setStatus(`${message || "Minecraft is running. Have fun!"} ${skippedNote(currentInstance())}`.trim(), "ok");
   } else if (next === "error") {
     setStatus(message || "Launch failed. Open the console for details.", "error");
     toast(message || "Launch failed.", true);
@@ -978,6 +1002,15 @@ api.onProgress(renderProgress);
 api.onPhase(({ phase: next, message, crashReport }) => {
   // "preparing" is set locally the moment Play is clicked.
   if (next !== "preparing") setPhase(next, message, crashReport);
+});
+
+// Mods and packs with no build for this version are left out of the launch: say which.
+api.onSkipped(({ instanceId, ...skipped }) => {
+  const instance = instances.find((i) => i.id === instanceId);
+  if (!instance) return;
+  instance.skipped = skipped;
+  saveSettings();
+  renderMyMods();
 });
 
 crashBtn.addEventListener("click", async () => {
