@@ -739,6 +739,7 @@ ipcMain.handle("launcher:auth-login", async () => {
       }
     };
   } catch (error) {
+    track("sign_in_failed", { reason: analytics.signInReason(error) });
     // msmc rejects with lexicon codes: a string, or { ts, response } for a failed HTTP call.
     let detail = typeof error === "string" ? error : error && (error.ts || error.message);
     if (error && error.response) {
