@@ -230,7 +230,7 @@ test("prepareModdedProfile launches from disk when the mod list was checked rece
   writeMinimalJar(path.join(gameDir, "mods", "sodium.jar"));
   const mods = [{ projects: ["sodium"], name: "Sodium" }];
   fs.writeFileSync(path.join(gameDir, ".launcher-managed-mods.json"), JSON.stringify({
-    mcVersion: "1.21.1", fabricVersion: "0.16.0", files: ["sodium.jar"], modsKey: "1.21.1|sodium", resolvedAt: Date.now()
+    mcVersion: "1.21.1", fabricVersion: "0.16.0", files: ["sodium.jar"], modsKey: "1.21.1|sodium", resolvedAt: Date.now(), skipped: []
   }));
 
   const hooks = silentHooks();

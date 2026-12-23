@@ -7,6 +7,7 @@ const java = require("./java");
 const { VerifiedCache } = require("./verified-cache");
 const { createChaos } = require("./chaos");
 const { withRetry } = require("./retry");
+const { readMods, findClash } = require("./mod-compat");
 const { beginBorderless, endBorderless, makeBorderless } = require("./borderless");
 
 const PARKOUR_SPEEDRUNNER_MODS = [
@@ -559,65 +560,146 @@ const MOD_CONCURRENCY = 4;
 // Dependency chains deeper than this are not real-world; the cap stops a bad API loop.
 const MAX_DEPENDENCY_ROUNDS = 3;
 
-async function ensureMods(version, gameDir, hooks, modsList) {
+// When mods clash, up to this many builds of a mod are tried before one is left out. Jars that
+// didn't fit wait in their own folder, so the next check doesn't download them again.
+const MAX_BUILDS_TRIED = 15;
+const TRIED_MODS_DIR = ".launcher-tried-mods";
+
+// Installs the mods on the list and what they need, in the newest builds that work together.
+async function ensureMods(version, gameDir, hooks, modsList, fabricVersion) {
   const modsDir = path.join(gameDir, "mods");
+  const triedDir = path.join(gameDir, TRIED_MODS_DIR);
   fs.mkdirSync(modsDir, { recursive: true });
+  fs.mkdirSync(triedDir, { recursive: true });
   const loaders = isLegacyVersion(version) ? ["fabric", "legacy-fabric"] : ["fabric"];
   const onProgress = hooks.onProgress || (() => {});
-  let done = 0;
-  let total = modsList.length;
-  onProgress({ stage: "mods", label: "Installing mods", current: 0, total });
-
-  const fileNames = [];
-  const installedProjects = new Set();
   // Only mods on the list are reported as left out. Mods also name libraries that are only for Forge.
   const libraryHooks = { ...hooks, onSkip: undefined };
-  let queue = modsList;
 
-  // Each round resolves its mods first, so two names for the same Modrinth project
-  // (e.g. a profile mod the user also added) download once. Required dependencies
-  // the resolved versions declare are queued for the next round.
-  for (let round = 0; round < MAX_DEPENDENCY_ROUNDS && queue.length > 0; round++) {
-    const resolved = await mapLimit(queue, MOD_CONCURRENCY, (mod) =>
-      resolveMod(mod, { version, loaders, hooks: round === 0 ? hooks : libraryHooks })
-    );
-    const toInstall = [];
-    for (const entry of resolved) {
-      if (!entry || installedProjects.has(entry.projectId)) {
-        done += 1;
-        continue;
-      }
-      installedProjects.add(entry.projectId);
-      toInstall.push(entry);
+  const asked = new Map(); // slug or project id -> its project, so later passes don't ask Modrinth again
+  const projects = new Map(); // project id -> its project; project.pick is the build in use
+  const leftOut = new Set();
+
+  const resolve = async (mod, modHooks) => {
+    const key = mod.projects[0];
+    if (!asked.has(key)) {
+      const found = await resolveMod(mod, { version, loaders, hooks: modHooks });
+      if (found && !projects.has(found.projectId)) projects.set(found.projectId, { ...found, pick: 0 });
+      asked.set(key, found && projects.get(found.projectId));
     }
+    return asked.get(key);
+  };
 
-    const installed = await mapLimit(toInstall, MOD_CONCURRENCY, async (entry) => {
-      try {
-        return await installMod(entry, { modsDir, hooks });
-      } finally {
-        done += 1;
-        onProgress({ stage: "mods", label: `Installing mods (${entry.mod.name})`, current: done, total });
+  const install = async (project) => {
+    const build = project.builds[project.pick];
+    if (!build.mods) {
+      const installed = fs.existsSync(path.join(modsDir, path.basename(build.fileMeta.filename)));
+      build.dir = installed ? modsDir : triedDir;
+      build.fileName = await installMod({ mod: project.mod, fileMeta: build.fileMeta }, { modsDir: build.dir, hooks });
+      build.mods = build.fileName ? await readModsFile(path.join(build.dir, build.fileName)) : [];
+      build.project = project;
+    }
+    return build;
+  };
+
+  const installAll = async () => {
+    let done = 0;
+    let total = modsList.length;
+    onProgress({ stage: "mods", label: "Installing mods", current: 0, total });
+    const builds = [];
+    const picked = new Set();
+    let queue = modsList;
+
+    // Each round resolves its mods first, so two names for the same Modrinth project
+    // (e.g. a profile mod the user also added) download once. Required dependencies
+    // the resolved versions declare are queued for the next round.
+    for (let round = 0; round < MAX_DEPENDENCY_ROUNDS && queue.length > 0; round++) {
+      const resolved = await mapLimit(queue, MOD_CONCURRENCY, (mod) => resolve(mod, round === 0 ? hooks : libraryHooks));
+      const toInstall = [];
+      for (const project of resolved) {
+        if (!project || leftOut.has(project.projectId) || picked.has(project.projectId)) {
+          done += 1;
+          continue;
+        }
+        picked.add(project.projectId);
+        toInstall.push(project);
       }
-    });
-    fileNames.push(...installed.filter(Boolean));
 
-    const nextQueue = [];
-    for (const entry of toInstall) {
-      for (const dependencyId of entry.dependencies) {
-        if (!installedProjects.has(dependencyId) && !nextQueue.some((mod) => mod.projects[0] === dependencyId)) {
-          nextQueue.push({ projects: [dependencyId], name: `dependency of ${entry.mod.name}` });
+      const installed = await mapLimit(toInstall, MOD_CONCURRENCY, async (project) => {
+        try {
+          return await install(project);
+        } finally {
+          done += 1;
+          onProgress({ stage: "mods", label: `Installing mods (${project.mod.name})`, current: done, total });
+        }
+      });
+      builds.push(...installed.filter((build) => build.fileName));
+
+      const nextQueue = [];
+      for (const project of toInstall) {
+        for (const dependencyId of project.builds[project.pick].dependencies) {
+          if (!picked.has(dependencyId) && !nextQueue.some((mod) => mod.projects[0] === dependencyId)) {
+            nextQueue.push({ projects: [dependencyId], name: `dependency of ${project.mod.name}` });
+          }
         }
       }
+      queue = nextQueue;
+      total += nextQueue.length;
     }
-    queue = nextQueue;
-    total += nextQueue.length;
+    return builds;
+  };
+
+  const managed = managedModNames(gameDir);
+  const playerFiles = fs.readdirSync(modsDir).filter((name) => name.endsWith(".jar") && !managed.has(name));
+  const playerJars = await mapLimit(playerFiles, 1, async (fileName) => ({ fileName, mods: await readModsFile(path.join(modsDir, fileName)) }));
+  // Snapshots have version names of their own, so mods are only held to a release's number.
+  const game = { minecraft: /^\d+(\.\d+)+$/.test(version) ? version : undefined, fabric: fabricVersion };
+
+  let builds = await installAll();
+  for (let clash; (clash = findClash(builds, playerJars.filter((jar) => !builds.some((build) => build.fileName === jar.fileName)), game)); ) {
+    const { mod, projectId } = clash.out.project;
+    const reason = clash.reason?.slice(0, 60); // from the jars, so it could be any length
+    const problem = reason || `no Fabric build for ${version}`;
+    const older = clash.older?.project;
+    if (older && older.pick + 1 < Math.min(older.builds.length, MAX_BUILDS_TRIED)) {
+      hooks.onStatus(`${mod.name}: ${problem}. Trying an older build of ${older.mod.name}...`);
+      older.pick += 1;
+    } else {
+      hooks.onStatus(`Skipped ${mod.name}: ${problem}.`);
+      if (modsList.includes(mod)) hooks.onSkip?.({ ...skippedItem(mod), ...(reason && { reason }) });
+      leftOut.add(projectId);
+      // Without it, the others may work in their newest builds again.
+      for (const project of projects.values()) project.pick = 0;
+    }
+    builds = await installAll();
   }
-  return fileNames;
+
+  for (const build of builds) {
+    if (build.dir !== triedDir) continue;
+    // Copied first, so that a crash halfway never leaves half a jar for the game to load.
+    const target = path.join(modsDir, build.fileName);
+    fs.copyFileSync(path.join(triedDir, build.fileName), `${target}.tmp`);
+    fs.renameSync(`${target}.tmp`, target);
+    build.dir = modsDir;
+  }
+  const allBuilds = [...projects.values()].flatMap((project) => project.builds);
+  const waiting = allBuilds.filter((build) => build.dir === triedDir).map((build) => build.fileName);
+  try {
+    for (const fileName of fs.readdirSync(triedDir)) {
+      if (!waiting.includes(fileName)) fs.rmSync(path.join(triedDir, fileName), { recursive: true, force: true });
+    }
+    if (waiting.length === 0) fs.rmdirSync(triedDir);
+  } catch (_error) {
+    // In use, by an antivirus for example. The next check cleans up.
+  }
+  return builds.map((build) => build.fileName);
 }
+
+const readModsFile = async (jarPath) => readMods(await fs.promises.readFile(jarPath).catch(() => null));
 
 const skippedItem = (item) => ({ slug: item.projects[0], name: item.name, type: item.type || "mod" });
 
-// Finds the newest stable Modrinth file for one mod. Returns null when there is no compatible build.
+// Finds one mod's builds on Modrinth, the best one first. Returns null when there is no compatible build.
 async function resolveMod(mod, { version, loaders, hooks }) {
   hooks.onStatus(`Resolving mod: ${mod.name}...`);
   let modVersions = null;
@@ -650,21 +732,23 @@ async function resolveMod(mod, { version, loaders, hooks }) {
     return null;
   }
 
-  // Newest first. A beta, then an alpha, only when this version has nothing stable.
-  const newest = (type) => modVersions.find((entry) => entry.version_type === type);
-  const selectedVersion = newest("release") || newest("beta") || modVersions[0];
-  const files = Array.isArray(selectedVersion.files) ? selectedVersion.files : [];
-  const fileMeta = files.find((entry) => entry.primary) || files[0];
-
-  if (!fileMeta?.url || !fileMeta?.filename) {
+  // Modrinth lists the newest first. Betas, then alphas, come after everything stable.
+  const rank = ({ version_type: type }) => ["release", "beta", type].indexOf(type);
+  const builds = [...modVersions]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((entry) => {
+      const files = Array.isArray(entry.files) ? entry.files : [];
+      const dependencies = (Array.isArray(entry.dependencies) ? entry.dependencies : [])
+        .filter((dep) => dep.dependency_type === "required" && MODRINTH_SLUG_PATTERN.test(String(dep.project_id)))
+        .map((dep) => String(dep.project_id));
+      return { fileMeta: files.find((file) => file.primary) || files[0], dependencies };
+    })
+    .filter(({ fileMeta }) => fileMeta?.url && fileMeta?.filename);
+  if (builds.length === 0) {
     hooks.onStatus(`Skipped ${mod.name}: no downloadable file found.`);
     return null;
   }
-
-  const dependencies = (Array.isArray(selectedVersion.dependencies) ? selectedVersion.dependencies : [])
-    .filter((dep) => dep.dependency_type === "required" && MODRINTH_SLUG_PATTERN.test(String(dep.project_id)))
-    .map((dep) => String(dep.project_id));
-  return { mod, projectId: selectedVersion.project_id || mod.projects[0], fileMeta, dependencies };
+  return { mod, projectId: modVersions[0].project_id || mod.projects[0], builds };
 }
 
 // Downloads and verifies one resolved mod. Returns its file name, or null when skipped.
@@ -720,7 +804,8 @@ function readManagedModsState(minecraftRoot) {
       ...(parsed.modsKey
         ? {
             modsKey: parsed.modsKey,
-            resolvedAt: Number(parsed.resolvedAt) || 0,
+            // 1.1.6 and older saved no `skipped` and didn't look for clashes: resolve again at once.
+            resolvedAt: (parsed.skipped && Number(parsed.resolvedAt)) || 0,
             skipped: (Array.isArray(parsed.skipped) ? parsed.skipped : []).filter(
               (item) => typeof item?.slug === "string" && typeof item.name === "string"
             )
@@ -975,7 +1060,9 @@ async function ensurePacks(version, gameDir, packs, hooks, { modded }) {
     if (wanted.length > 0) {
       fs.mkdirSync(dir, { recursive: true });
       const resolved = await mapLimit(wanted, MOD_CONCURRENCY, (pack) => resolveMod(pack, { version, loaders: spec.loaders, hooks }));
-      const installed = await mapLimit(resolved.filter(Boolean), MOD_CONCURRENCY, (entry) => installMod(entry, { modsDir: dir, hooks }));
+      const installed = await mapLimit(resolved.filter(Boolean), MOD_CONCURRENCY, ({ mod, builds }) =>
+        installMod({ mod, fileMeta: builds[0].fileMeta }, { modsDir: dir, hooks })
+      );
       next[type] = installed.filter(Boolean);
     }
     for (const fileName of previous[type]) {
@@ -1031,7 +1118,7 @@ async function prepareModdedProfile(version, minecraftRoot, gameDir, mods, hooks
     }
 
     const skipped = [];
-    const files = await ensureMods(version, gameDir, { ...hooks, onSkip: (item) => skipped.push(item) }, mods);
+    const files = await ensureMods(version, gameDir, { ...hooks, onSkip: (item) => skipped.push(item) }, mods, fabricVersion);
     pruneManagedMods(gameDir, files, hooks);
     writeManagedModsState(gameDir, { mcVersion: version, fabricVersion, files, modsKey, resolvedAt: Date.now(), skipped });
     reportSkipped(skipped);
@@ -1110,7 +1197,7 @@ async function launchMinecraft(config, hooks) {
   };
 
   const legacy = isLegacyVersion(version);
-  // Mods and packs with no build for this version, reported to the player in one go.
+  // Mods and packs with no build that fits, reported to the player in one go.
   const skipped = [];
   const contentHooks = { ...hooks, onSkip: (item) => skipped.push(item) };
 
