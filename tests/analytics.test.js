@@ -27,6 +27,31 @@ test("errorCategory never returns the raw message", () => {
   assert.equal(analytics.errorCategory("C:\Users\steve\something odd"), "other");
 });
 
+test("signInReason gives msmc's code or a category, never the message", () => {
+  const reason = analytics.signInReason;
+  assert.equal(reason("error.auth.xsts.child"), "error.auth.xsts.child");
+  assert.equal(reason({ ts: "error.auth.minecraft.profile", response: {} }), "error.auth.minecraft.profile");
+  assert.equal(reason(new Error("Sign-in window was closed.")), "closed");
+  assert.equal(reason(new Error("This Microsoft account does not own Minecraft (Demo account).")), "no minecraft");
+  // Network errors quote the sign-in address, and "connection closed" isn't a closed window.
+  assert.equal(reason(new Error("ERR_CONNECTION_CLOSED (-100) loading 'https://login.live.com/oauth20_authorize.srf?client_id=1'")), "network");
+  assert.equal(reason(Object.assign(new Error("fetch failed"), { cause: { code: "ENOTFOUND" } })), "network");
+  for (const odd of [new Error("Something odd for steve@example.com"), { ts: "error.auth.steve@example.com" }, undefined, null, 5]) {
+    assert.equal(reason(odd), "other");
+  }
+});
+
+test("a failed sign-in is an event the stats accept", () => {
+  const sent = [];
+  const fetchImpl = (_url, init) => {
+    sent.push(init.body);
+    return Promise.resolve();
+  };
+  analytics.createAnalytics({ appKey: "A-US-1", appVersion: "1", isEnabled: () => true, fetchImpl }).track("sign_in_failed", { reason: "network" });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /"reason":"network"/);
+});
+
 test("track sends only allowed events, only when enabled and configured", () => {
   const sent = [];
   const fetchImpl = (url, init) => {

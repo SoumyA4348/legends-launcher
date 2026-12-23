@@ -5,6 +5,7 @@ const os = require("os");
 const { exec, execFile } = require("child_process");
 // msmc and discord-rpc are required where first used, so they don't delay the window.
 const { launchMinecraft, getInstanceDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
+const { guardClose } = require("./src/close-guard");
 const { listReleaseVersions } = require("./src/java");
 const { pingServer } = require("./src/server-status");
 const presence = require("./src/presence");
@@ -366,6 +367,20 @@ function isGameRunning() {
 
 // --- Window ---
 
+async function askToCloseBoth() {
+  restoreMainWindow(); // a minimized launcher would hide the question
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ["Keep playing", "Close both"],
+    defaultId: 0,
+    cancelId: 0,
+    title: "Close Legends Launcher",
+    message: "Minecraft is still running.",
+    detail: "Closing the launcher closes the game too. Save your world first so you don't lose anything."
+  });
+  return response === 1;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1080,
@@ -393,6 +408,7 @@ function createWindow() {
   });
 
   mainWindow.setMenu(null);
+  guardClose(mainWindow, { isGameRunning, ask: askToCloseBoth });
   mainWindow.once("ready-to-show", () => {
     mainWindow.show();
     // Discord and update checks aren't needed for the first frame: start them once visible.
@@ -723,6 +739,7 @@ ipcMain.handle("launcher:auth-login", async () => {
       }
     };
   } catch (error) {
+    track("sign_in_failed", { reason: analytics.signInReason(error) });
     // msmc rejects with lexicon codes: a string, or { ts, response } for a failed HTTP call.
     let detail = typeof error === "string" ? error : error && (error.ts || error.message);
     if (error && error.response) {
@@ -1024,12 +1041,30 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
     cancelId: 1,
     title: "Delete instance",
     message: `Delete "${String(name || instanceId).slice(0, 60)}"?`,
-    detail: "Its worlds, mods, screenshots and settings will be removed. This can't be undone."
+    detail: "Its worlds, mods, screenshots and settings move to the Recycle Bin, so you can still get your worlds back from there."
   });
   if (response !== 0) {
     return { ok: false, cancelled: true };
   }
-  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    if (fs.existsSync(dir)) await shell.trashItem(dir);
+  } catch (error) {
+    console.error("[Instance] Recycle Bin failed:", error);
+    // The bin can be turned off or too small for the folder: deleting for good takes a second yes.
+    const second = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      buttons: ["Delete permanently", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: "Delete instance",
+      message: "This instance couldn't be moved to the Recycle Bin.",
+      detail: "It may be too big, or a file in it may be open in another program. Delete it permanently instead? This can't be undone."
+    });
+    if (second.response !== 0) {
+      return { ok: false, cancelled: true };
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   return { ok: true };
 });
 
@@ -1220,6 +1255,10 @@ async function startLaunch(launchConfig) {
           // If no recognisable "game started" log line appears, assume in-game after 20s.
           inGameFallbackTimer = setTimeout(markInGame, 20000);
         }
+      },
+      onSkipped: (items) => {
+        const { instanceId, version, launchProfile } = launchConfig;
+        sendToRenderer("launcher:skipped", { instanceId, version, launchProfile, items });
       },
       onStatus: (message) => {
         sendStatus(message);

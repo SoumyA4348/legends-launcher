@@ -1,17 +1,24 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
+const analytics = require("../src/analytics");
 const { loadMain } = require("./helpers/main");
 
+let loginError = null; // what opening the sign-in page throws next
+const tracked = [];
 let refreshError = null; // what msmc's refresh throws next
 const { handlers, storePath, saveAccounts, savedIds } = loadMain({
   msmc: {
     Auth: class {
+      createLink() {
+        throw loginError;
+      }
       async refresh() {
         throw refreshError;
       }
     }
-  }
+  },
+  "./src/analytics": { ...analytics, createAnalytics: () => ({ track: (name, props) => tracked.push({ name, props }) }) }
 });
 
 // What msmc 5 really throws (checked 2026-11-18): no network is a node-fetch FetchError,
@@ -42,6 +49,18 @@ test("a Microsoft or Xbox outage keeps the account", async () => {
   refreshError = outage;
   await clickPlay();
   assert.deepEqual(savedIds(), ["a", "b"]);
+});
+
+test("a failed sign-in is counted by its reason, never by its message", async () => {
+  tracked.length = 0;
+  for (const error of [{ ts: "error.auth.xsts.userNotFound" }, offline]) {
+    loginError = error;
+    assert.equal((await handlers["launcher:auth-login"]()).ok, false);
+  }
+  assert.deepEqual(tracked, [
+    { name: "sign_in_failed", props: { reason: "error.auth.xsts.userNotFound" } },
+    { name: "sign_in_failed", props: { reason: "network" } }
+  ]);
 });
 
 test("a refused refresh signs out only that account", async () => {

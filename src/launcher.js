@@ -568,13 +568,17 @@ async function ensureMods(version, gameDir, hooks, modsList) {
 
   const fileNames = [];
   const installedProjects = new Set();
+  // Only mods on the list are reported as left out. Mods also name libraries that are only for Forge.
+  const libraryHooks = { ...hooks, onSkip: undefined };
   let queue = modsList;
 
   // Each round resolves its mods first, so two names for the same Modrinth project
   // (e.g. a profile mod the user also added) download once. Required dependencies
   // the resolved versions declare are queued for the next round.
   for (let round = 0; round < MAX_DEPENDENCY_ROUNDS && queue.length > 0; round++) {
-    const resolved = await mapLimit(queue, MOD_CONCURRENCY, (mod) => resolveMod(mod, { version, loaders, hooks }));
+    const resolved = await mapLimit(queue, MOD_CONCURRENCY, (mod) =>
+      resolveMod(mod, { version, loaders, hooks: round === 0 ? hooks : libraryHooks })
+    );
     const toInstall = [];
     for (const entry of resolved) {
       if (!entry || installedProjects.has(entry.projectId)) {
@@ -609,7 +613,9 @@ async function ensureMods(version, gameDir, hooks, modsList) {
   return fileNames;
 }
 
-// Finds the newest Modrinth file for one mod. Returns null when there is no compatible build.
+const skippedItem = (item) => ({ slug: item.projects[0], name: item.name, type: item.type || "mod" });
+
+// Finds the newest stable Modrinth file for one mod. Returns null when there is no compatible build.
 async function resolveMod(mod, { version, loaders, hooks }) {
   hooks.onStatus(`Resolving mod: ${mod.name}...`);
   let modVersions = null;
@@ -638,10 +644,13 @@ async function resolveMod(mod, { version, loaders, hooks }) {
   }
   if (!Array.isArray(modVersions) || modVersions.length === 0) {
     hooks.onStatus(`Skipped ${mod.name}: no Fabric build for ${version}.`);
+    hooks.onSkip?.(skippedItem(mod));
     return null;
   }
 
-  const selectedVersion = modVersions[0];
+  // Newest first. A beta, then an alpha, only when this version has nothing stable.
+  const newest = (type) => modVersions.find((entry) => entry.version_type === type);
+  const selectedVersion = newest("release") || newest("beta") || modVersions[0];
   const files = Array.isArray(selectedVersion.files) ? selectedVersion.files : [];
   const fileMeta = files.find((entry) => entry.primary) || files[0];
 
@@ -706,7 +715,15 @@ function readManagedModsState(minecraftRoot) {
       mcVersion: parsed.mcVersion || null,
       fabricVersion: parsed.fabricVersion || null,
       files: Array.isArray(parsed.files) ? parsed.files : [],
-      ...(parsed.modsKey ? { modsKey: parsed.modsKey, resolvedAt: Number(parsed.resolvedAt) || 0 } : {})
+      ...(parsed.modsKey
+        ? {
+            modsKey: parsed.modsKey,
+            resolvedAt: Number(parsed.resolvedAt) || 0,
+            skipped: (Array.isArray(parsed.skipped) ? parsed.skipped : []).filter(
+              (item) => typeof item?.slug === "string" && typeof item.name === "string"
+            )
+          }
+        : {})
     };
   } catch (_error) {
     return { mcVersion: null, fabricVersion: null, files: [] };
@@ -987,9 +1004,12 @@ async function prepareModdedProfile(version, minecraftRoot, gameDir, mods, hooks
     fs.existsSync(path.join(minecraftRoot, "versions", cachedProfile, `${cachedProfile}.json`)) &&
     // basename: never let a tampered state file point outside the mods folder
     prevState.files.every((file) => fs.existsSync(path.join(modsDir, path.basename(String(file)))));
+  // Skipped mods are saved with the list, so a launch from disk still reports them.
+  const reportSkipped = (items) => items.forEach((item) => hooks.onSkip?.(item));
 
   if (cacheUsable && Date.now() - prevState.resolvedAt < MOD_RECHECK_MS) {
     hooks.onStatus(`Fabric and ${prevState.files.length} mods are up to date.`);
+    reportSkipped(prevState.skipped);
     return cachedProfile;
   }
 
@@ -1008,15 +1028,18 @@ async function prepareModdedProfile(version, minecraftRoot, gameDir, mods, hooks
       }
     }
 
-    const files = await ensureMods(version, gameDir, hooks, mods);
+    const skipped = [];
+    const files = await ensureMods(version, gameDir, { ...hooks, onSkip: (item) => skipped.push(item) }, mods);
     pruneManagedMods(gameDir, files, hooks);
-    writeManagedModsState(gameDir, { mcVersion: version, fabricVersion, files, modsKey, resolvedAt: Date.now() });
+    writeManagedModsState(gameDir, { mcVersion: version, fabricVersion, files, modsKey, resolvedAt: Date.now(), skipped });
+    reportSkipped(skipped);
     return fabricProfile;
   } catch (error) {
     if (!cacheUsable || error.code === "NO_FABRIC") {
       throw error;
     }
     hooks.onStatus(`Couldn't check for mod updates (${error.message}). Launching with your installed mods.`);
+    reportSkipped(prevState.skipped);
     return cachedProfile;
   }
 }
@@ -1085,6 +1108,9 @@ async function launchMinecraft(config, hooks) {
   };
 
   const legacy = isLegacyVersion(version);
+  // Mods and packs with no build for this version, reported to the player in one go.
+  const skipped = [];
+  const contentHooks = { ...hooks, onSkip: (item) => skipped.push(item) };
 
   const profileMods =
     launchProfile === "full" && installParkourPack ? PARKOUR_SPEEDRUNNER_MODS : COMPETITIVE_MODS;
@@ -1126,7 +1152,7 @@ async function launchMinecraft(config, hooks) {
     }
 
     try {
-      launchVersion.custom = await prepareModdedProfile(version, minecraftRoot, gameDir, uniqueMods, hooks);
+      launchVersion.custom = await prepareModdedProfile(version, minecraftRoot, gameDir, uniqueMods, contentHooks);
       if (installFpsHud) {
         hooks.onStatus("FPS overlay installed.");
       }
@@ -1136,6 +1162,7 @@ async function launchMinecraft(config, hooks) {
         throw error;
       }
       hooks.onStatus(`Fabric doesn't support Minecraft ${version} yet — launching vanilla without mods.`);
+      skipped.push(...[...uniqueMods, ...packs.filter((pack) => pack.type === "shader")].map(skippedItem));
       pruneManagedMods(gameDir, [], hooks);
       writeManagedModsState(gameDir, { mcVersion: version, fabricVersion: null, files: [] });
     }
@@ -1146,10 +1173,11 @@ async function launchMinecraft(config, hooks) {
 
   // Packs never block a launch: offline, the game starts with what's already installed.
   try {
-    await ensurePacks(version, gameDir, packs, hooks, { modded: Boolean(launchVersion.custom) });
+    await ensurePacks(version, gameDir, packs, contentHooks, { modded: Boolean(launchVersion.custom) });
   } catch (error) {
     hooks.onStatus(`Couldn't update resource packs or shaders (${error.message}). Launching anyway.`);
   }
+  hooks.onSkipped?.(skipped);
 
   forcePerformanceVideoSettings(gameDir, hooks);
 

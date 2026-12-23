@@ -11,6 +11,7 @@ const EVENTS = new Set([
   "game_started",
   "game_crashed",
   "game_closed",
+  "sign_in_failed",
   "account_added",
   "account_switched",
   "content_added",
@@ -69,6 +70,17 @@ function errorCategory(message) {
   return "other";
 }
 
+// Why a sign-in failed: msmc's own code, or a category (the message can quote the sign-in address).
+function signInReason(error) {
+  const code = typeof error === "string" ? error : error?.ts;
+  if (/^error\.[\w.]+$/.test(code)) return code;
+  const text = `${error?.code} ${error?.cause?.code} ${error?.message}`;
+  if (/ERR_|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|fetch failed/.test(text)) return "network";
+  if (/window was closed/.test(text)) return "closed";
+  if (/does not own Minecraft/.test(text)) return "no minecraft";
+  return "other";
+}
+
 function createAnalytics({ appKey, appVersion, isEnabled, isDebug = false, fetchImpl = globalThis.fetch }) {
   const host = hostForKey(appKey);
   const sessionId = `${Math.floor(Date.now() / 1000)}${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`;
@@ -105,4 +117,4 @@ function createAnalytics({ appKey, appVersion, isEnabled, isDebug = false, fetch
   return { track, enabled: Boolean(host) };
 }
 
-module.exports = { createAnalytics, hostForKey, minutesBucket, ramBucket, sanitizeProps, errorCategory, EVENTS };
+module.exports = { createAnalytics, hostForKey, minutesBucket, ramBucket, sanitizeProps, errorCategory, signInReason, EVENTS };
