@@ -80,6 +80,19 @@ test("experiment: fetchJson does not retry a 404", async (t) => {
   assert.equal(hits, 1);
 });
 
+test("experiment: fetchJson asks again when an answer is cut off halfway", { timeout: 5000 }, async (t) => {
+  let hits = 0;
+  const base = await withLocalServer(t, (_req, res) => {
+    hits += 1;
+    res.writeHead(200, { "Content-Type": "application/json", "Content-Length": "11" });
+    if (hits > 1) return res.end('{"ok":true}');
+    res.write('{"ok":');
+    setTimeout(() => res.socket.destroy(), 20);
+  });
+  assert.deepEqual(await launcher.fetchJson(`${base}/meta`), { ok: true });
+  assert.equal(hits, 2);
+});
+
 test("experiment: a download cut off mid-body fails cleanly", { timeout: 5000 }, async (t) => {
   const base = await withLocalServer(t, (_req, res) => {
     res.writeHead(200, { "Content-Length": "1000" });

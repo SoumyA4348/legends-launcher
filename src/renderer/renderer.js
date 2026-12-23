@@ -184,11 +184,17 @@ function skippedItems(instance) {
   return version === instance.version && launchProfile === instance.launchProfile ? items : [];
 }
 
+// A mod that clashes with another one comes with its own reason.
+const skippedReason = (instance, item) => item.reason || `no ${instance.version} build`;
+
 function skippedNote(instance, type) {
-  const names = skippedItems(instance).filter((item) => !type || item.type === type).map((item) => item.name);
-  if (!names.length) return "";
-  const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
-  return `Left out (no ${instance.version} build): ${names.slice(0, 3).join(", ")}${more}.`;
+  const items = skippedItems(instance).filter((item) => !type || item.type === type);
+  const notes = [...Map.groupBy(items, (item) => skippedReason(instance, item))].map(([reason, group]) => {
+    const names = group.slice(0, 3).map((item) => item.name).join(", ");
+    const more = group.length > 3 ? ` and ${group.length - 3} more` : "";
+    return `Left out (${reason}): ${names}${more}.`;
+  });
+  return notes.join(" ");
 }
 
 function currentInstance() {
@@ -516,9 +522,9 @@ function renderMyMods() {
   $("myModsTitle").textContent = `Your ${info.title}`;
   $("findModsTitle").textContent = `Find ${info.title}`;
   $("myModsEmpty").textContent = info.empty;
-  const skipped = new Set(skippedItems(instance).map((item) => item.slug));
+  const skipped = new Map(skippedItems(instance).map((item) => [item.slug, `Left out: ${skippedReason(instance, item)}`]));
   const rows = instance.extraMods.filter((mod) => mod.type === contentType).map((mod) =>
-    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: skipped.has(mod.slug) ? `Left out: no ${instance.version} build` : mod.slug }, makeButton("Remove", () => {
+    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: skipped.get(mod.slug) || mod.slug }, makeButton("Remove", () => {
       instance.extraMods = instance.extraMods.filter((m) => m.slug !== mod.slug);
       instance.skipped.items = instance.skipped.items.filter((item) => item.slug !== mod.slug);
       onModsChanged();
@@ -1004,7 +1010,7 @@ api.onPhase(({ phase: next, message, crashReport }) => {
   if (next !== "preparing") setPhase(next, message, crashReport);
 });
 
-// Mods and packs with no build for this version are left out of the launch: say which.
+// Mods and packs with no build that fits are left out of the launch: say which.
 api.onSkipped(({ instanceId, ...skipped }) => {
   const instance = instances.find((i) => i.id === instanceId);
   if (!instance) return;
