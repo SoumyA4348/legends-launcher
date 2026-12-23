@@ -277,6 +277,9 @@ function requestJson(url, timeoutMs) {
         return;
       }
 
+      // A connection cut mid-answer never reaches "end"; without this the launch hangs.
+      response.on("error", reject);
+
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
       response.on("end", () => {
