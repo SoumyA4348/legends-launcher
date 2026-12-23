@@ -1144,6 +1144,20 @@ async function prepareModdedProfile(version, minecraftRoot, gameDir, mods, hooks
   }
 }
 
+// 1.12.2 and older don't handle a scaled screen (125%, 150%), and Oracle's Java 8 doesn't either: the game opened
+// with its picture cut off. This is the "high DPI" switch from an exe's Properties, which the game inherits.
+async function withScalingOff(version, start) {
+  if (process.platform !== "win32" || !isLegacyVersion(version) || /^1\.13/.test(version)) return start();
+  const own = process.env.__COMPAT_LAYER;
+  process.env.__COMPAT_LAYER = "HighDpiAware";
+  try {
+    return await start();
+  } finally {
+    if (own === undefined) delete process.env.__COMPAT_LAYER;
+    else process.env.__COMPAT_LAYER = own;
+  }
+}
+
 async function launchMinecraft(config, hooks) {
   const { Client } = require("minecraft-launcher-core");
   const launcher = new Client();
@@ -1353,7 +1367,7 @@ async function launchMinecraft(config, hooks) {
 
   try {
     onProgress({ stage: "game", label: "Checking game files", current: 0, total: 0 });
-    minecraftProcess = await launcher.launch(options);
+    minecraftProcess = await withScalingOff(version, () => launcher.launch(options));
     onProgress({ stage: "launching", label: "Starting Minecraft", current: 0, total: 0 });
     if (!minecraftProcess) {
       exitOnce("Launch error: Minecraft process did not start.");

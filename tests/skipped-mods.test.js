@@ -14,6 +14,7 @@ const java = require("../src/java");
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "legends-skipped-"));
 process.env.LEGENDS_DATA_DIR = dataDir;
 let gameOptions = null; // what the last launch gave the fake game
+let gameScaling; // Windows' scaling switch it was started with
 const stubs = {
   electron: { app: { getPath: () => dataDir } },
   "./java": { ...java, getRequiredJavaMajor: async () => 25, findJava: () => "java.exe" },
@@ -21,6 +22,7 @@ const stubs = {
     Client: class extends EventEmitter {
       async launch(options) {
         gameOptions = options;
+        gameScaling = process.env.__COMPAT_LAYER;
         return new EventEmitter();
       }
     }
@@ -194,6 +196,22 @@ test("Minecraft starts with little memory and grows to the player's limit", asyn
   assert.deepEqual(gameOptions.memory, { min: "1024M", max: "8192M" });
   await launch({ instanceId: "memory", maxMemoryMb: 1024 });
   assert.deepEqual(gameOptions.memory, { min: "1024M", max: "1024M" }, "never above the limit");
+});
+
+test("1.12.2 and older start with Windows' scaling off, and only the game does", { skip: process.platform !== "win32" }, async (t) => {
+  t.after(() => delete process.env.__COMPAT_LAYER);
+  for (const own of [undefined, "Installer"]) { // the launcher can have a setting of its own
+    if (own) process.env.__COMPAT_LAYER = own;
+    for (const version of ["1.8.9", "1.12.2"]) {
+      await launch({ instanceId: "scaling", version });
+      assert.equal(gameScaling, "HighDpiAware", version);
+      assert.equal(process.env.__COMPAT_LAYER, own, "the launcher keeps its own setting");
+    }
+    for (const version of ["1.13.2", VERSION]) {
+      await launch({ instanceId: "scaling", version });
+      assert.equal(gameScaling, own, `${version} handles scaling itself`);
+    }
+  }
 });
 
 // A Fabric mod jar with its own rules, and any jars packed inside it.
