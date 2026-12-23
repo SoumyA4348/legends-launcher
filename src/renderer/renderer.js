@@ -136,6 +136,8 @@ document.querySelectorAll(".nav-btn").forEach((btn) => btn.addEventListener("cli
 // ---------- Settings ----------
 const SETTINGS_KEY = "legends_launcher_settings";
 const LAUNCHED_KEY = "legends_launcher_launched_versions";
+// No saved settings yet: the version and memory start from what suits this PC.
+let firstRun = false;
 
 function getProfile() {
   return profileInputs.find((input) => input.checked)?.value || "competitive";
@@ -178,7 +180,9 @@ function currentInstance() {
 function loadSettings() {
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    const stored = localStorage.getItem(SETTINGS_KEY);
+    firstRun = stored === null;
+    saved = JSON.parse(stored || "{}");
   } catch (_error) {
     // corrupted storage: keep defaults
   }
@@ -610,6 +614,12 @@ function applyVersions(result) {
     fragment.appendChild(option);
   }
   versionList.replaceChildren(fragment);
+  // Not saved here: until the player changes a setting or presses Play, every start picks the newest.
+  if (firstRun && result.latest && versionInput.value === versionInput.defaultValue) {
+    versionInput.defaultValue = versionInput.value = result.latest;
+    currentInstance().version = result.latest;
+    renderSummary();
+  }
   renderValidation();
 }
 
@@ -626,6 +636,7 @@ async function loadSystemInfo() {
   const max = Math.max(2048, Math.min(16384, Math.floor((total - 2048) / 512) * 512));
   const recommended = total >= 16000 ? 6144 : total >= 8000 ? 4096 : 3072;
   memoryInput.max = String(max);
+  if (firstRun && memoryInput.value === memoryInput.defaultValue) memoryInput.value = String(recommended);
   if (Number(memoryInput.value) > max) memoryInput.value = String(max);
   memoryHint.textContent = `This PC has ${formatMemory(total)}. Recommended: ${formatMemory(Math.min(recommended, max))}.`;
   renderSummary();
