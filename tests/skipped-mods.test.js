@@ -214,6 +214,13 @@ test("1.12.2 and older start with Windows' scaling off, and only the game does",
   }
 });
 
+test("the account's properties reach the game as text", async () => {
+  const auth = { access_token: "token", name: "Steve", uuid: "steve", user_properties: {} }; // like a real sign-in
+  await launch({ instanceId: "properties", version: "1.7.10", auth });
+  assert.deepEqual(gameOptions.authorization, { ...auth, user_properties: "{}" });
+  assert.deepEqual(auth.user_properties, {}, "the saved account stays as it is");
+});
+
 // A Fabric mod jar with its own rules, and any jars packed inside it.
 function modJar(id, version, rules = {}, inside = []) {
   const zip = new AdmZip();

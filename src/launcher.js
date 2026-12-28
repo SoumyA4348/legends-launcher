@@ -1296,7 +1296,9 @@ async function launchMinecraft(config, hooks) {
   forcePerformanceVideoSettings(gameDir, hooks);
 
   const options = {
-    authorization: auth,
+    // 1.7 and 1.8 ask for the account's properties as text. The sign-in gives an object, which never
+    // reached the game: 1.7.10 took the next word for it and crashed.
+    authorization: { ...auth, user_properties: "{}" },
     root: minecraftRoot,
     version: launchVersion,
     ...(javaPath ? { javaPath } : {}),
