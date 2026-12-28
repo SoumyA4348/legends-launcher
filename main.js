@@ -17,6 +17,7 @@ const { buildNewsItems } = require("./src/news");
 const { redactSecrets } = require("./src/redact");
 const review = require("./src/review");
 const { wireAutoUpdates } = require("./src/updater");
+const { describeCrash } = require("./src/crash-cause");
 
 // Public Aptabase app key (it ships inside the app either way); the env var overrides it.
 const APTABASE_APP_KEY = process.env.APTABASE_APP_KEY ?? "A-US-1329639096";
@@ -1134,6 +1135,14 @@ ipcMain.handle("launcher:instance-copy-options", async (_event, fromId, toId) =>
 
 // Only the report found by the last crash can be opened: the renderer never supplies a path.
 let lastCrashReport = null;
+
+function readCrashReport(file) {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
 let stopRequested = false;
 
 ipcMain.handle("launcher:open-crash-report", async () => {
@@ -1395,7 +1404,7 @@ async function startLaunch(launchConfig) {
           lastCrashReport = crashReport;
           sendToRenderer("launcher:phase", {
             phase: "error",
-            message: "Minecraft crashed. Open the crash report to see why.",
+            message: describeCrash(readCrashReport(crashReport), extras),
             crashReport: true
           });
         }
