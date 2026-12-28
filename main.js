@@ -5,7 +5,7 @@ const os = require("os");
 const { exec, execFile } = require("child_process");
 // msmc and discord-rpc are required where first used, so they don't delay the window.
 const { launchMinecraft, getInstanceDir, getOfficialGameDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
-const { copyOptions, importGame, listWorlds } = require("./src/game-files");
+const { backUpWorlds, copyOptions, importGame, listWorlds } = require("./src/game-files");
 const { guardClose } = require("./src/close-guard");
 const { listReleaseVersions } = require("./src/java");
 const { pingServer } = require("./src/server-status");
@@ -1065,6 +1065,14 @@ ipcMain.handle("launcher:import-game", (_event, instanceId, name) =>
   })
 );
 
+ipcMain.handle("launcher:backup-worlds", (_event, instanceId) =>
+  copyWorldFiles(instanceId, async (gameDir) => {
+    const { worlds, dir } = await backUpWorlds(gameDir);
+    if (!dir) return { ok: false, message: "This instance has no worlds yet." };
+    return { ok: true, message: `Backed up ${plural(worlds.length, "world")} to "backups" in the instance's folder.` };
+  })
+);
+
 ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
   if (!instanceId || instanceId === "default") {
     return { ok: false, message: "The default instance can't be deleted." };
@@ -1089,7 +1097,7 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
     cancelId: 1,
     title: "Delete instance",
     message: `Delete "${String(name || instanceId).slice(0, 60)}"?`,
-    detail: "Its worlds, mods, screenshots and settings move to the Recycle Bin, so you can still get your worlds back from there."
+    detail: "Its worlds, backups, mods, screenshots and settings move to the Recycle Bin, so you can still get your worlds back from there."
   });
   if (response !== 0) {
     return { ok: false, cancelled: true };

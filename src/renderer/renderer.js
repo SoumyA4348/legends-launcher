@@ -464,6 +464,7 @@ async function runWorldCopy(button, copy) {
 }
 
 $("importBtn").addEventListener("click", (event) => runWorldCopy(event.currentTarget, api.importGame));
+$("backupBtn").addEventListener("click", (event) => runWorldCopy(event.currentTarget, api.backUpWorlds));
 
 // ---------- Mods ----------
 const MAX_EXTRA_MODS = 100;

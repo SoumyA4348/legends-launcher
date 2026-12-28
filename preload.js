@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld("launcherApi", {
   deleteInstance: (instanceId, name) => ipcRenderer.invoke("launcher:instance-delete", instanceId, name),
   copyOptions: (fromId, toId) => ipcRenderer.invoke("launcher:instance-copy-options", fromId, toId),
   importGame: (instanceId, name) => ipcRenderer.invoke("launcher:import-game", instanceId, name),
+  backUpWorlds: (instanceId) => ipcRenderer.invoke("launcher:backup-worlds", instanceId),
   installUpdate: () => ipcRenderer.invoke("launcher:install-update"),
   openSupport: (target) => ipcRenderer.invoke("launcher:open-support", target),
   getReviewStatus: () => ipcRenderer.invoke("launcher:review-status"),

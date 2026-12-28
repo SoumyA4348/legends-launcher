@@ -63,4 +63,27 @@ async function importGame(fromDir, toDir) {
   return { worlds, options: await copyOptions(fromDir, toDir) };
 }
 
-module.exports = { copyNew, copyOptions, listWorlds, copyWorld, importGame };
+// Copies every world to a new folder named after the time. Older backups are never touched.
+async function backUpWorlds(gameDir, now = new Date()) {
+  const worlds = listWorlds(gameDir);
+  if (worlds.length === 0) return { worlds, dir: null };
+  const two = (n) => String(n).padStart(2, "0");
+  const day = [now.getFullYear(), two(now.getMonth() + 1), two(now.getDate())].join("-");
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join(".");
+  const backups = path.join(gameDir, "backups");
+  const dir = path.join(backups, `worlds ${day} ${time}`);
+  fs.mkdirSync(backups, { recursive: true });
+  // Closing the launcher halfway must not leave something that looks like a full backup.
+  const unfinished = `${dir} (unfinished)`;
+  fs.mkdirSync(unfinished); // fails if it exists, so the clean-up below only ever removes this backup
+  try {
+    for (const name of worlds) await copyWorld(name, path.join(gameDir, "saves"), unfinished);
+    fs.renameSync(unfinished, dir);
+  } catch (error) {
+    fs.rmSync(unfinished, { recursive: true, force: true });
+    throw error;
+  }
+  return { worlds, dir };
+}
+
+module.exports = { copyNew, copyOptions, listWorlds, importGame, backUpWorlds };

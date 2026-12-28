@@ -57,3 +57,13 @@ test("cancelling the import copies nothing", async () => {
   assert.equal((await handlers["launcher:import-game"]({}, "other-abc12", "Other")).cancelled, true);
   assert.ok(!fs.existsSync(getInstanceDir("other-abc12")));
 });
+
+test("worlds are backed up inside their instance", async () => {
+  assert.match((await handlers["launcher:backup-worlds"]({}, "empty-abc12")).message, /no worlds yet/);
+  write(getInstanceDir("survival"), "saves/Base/level.dat", "world");
+  assert.deepEqual(await handlers["launcher:backup-worlds"]({}, "survival"), {
+    ok: true,
+    message: "Backed up 1 world to \"backups\" in the instance's folder."
+  });
+  assert.equal(fs.readdirSync(path.join(getInstanceDir("survival"), "backups")).length, 1);
+});

@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { copyNew, copyOptions, importGame, listWorlds } = require("../src/game-files");
+const { backUpWorlds, copyNew, copyOptions, importGame, listWorlds } = require("../src/game-files");
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), "legends-files-"));
 let count = 0;
@@ -77,4 +77,33 @@ test("a world that is open in Minecraft says so", async (t) => {
   });
   await assert.rejects(importGame(from, to), /"World" is open in Minecraft/);
   assert.deepEqual(listWorlds(to), []);
+});
+
+test("a backup copies every world and keeps the older backups", async () => {
+  const dir = gameFolder({ "saves/One/level.dat": "1", "saves/Two/level.dat": "2" });
+  const first = await backUpWorlds(dir, new Date(2026, 0, 5, 9, 7, 3));
+  fs.writeFileSync(path.join(dir, "saves", "One", "level.dat"), "1 changed");
+  await backUpWorlds(dir, new Date(2026, 0, 5, 9, 8, 0));
+  assert.deepEqual(first.worlds, ["One", "Two"]);
+  assert.deepEqual(fs.readdirSync(path.join(dir, "backups")), ["worlds 2026-01-05 09.07.03", "worlds 2026-01-05 09.08.00"]);
+  assert.equal(read(first.dir, "One/level.dat"), "1");
+});
+
+test("a backup that fails removes only itself", async (t) => {
+  const dir = gameFolder({ "saves/One/level.dat": "1", "saves/Two/level.dat": "2" });
+  await backUpWorlds(dir, new Date(2026, 0, 5, 9, 7, 3));
+  const copy = fs.promises.cp;
+  t.mock.method(fs.promises, "cp", async (from, ...rest) => {
+    if (from.endsWith("Two")) throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+    return copy(from, ...rest);
+  });
+  await assert.rejects(backUpWorlds(dir, new Date(2026, 0, 6)), /enough disk space to copy "Two"/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, "backups")), ["worlds 2026-01-05 09.07.03"]);
+  assert.equal(read(dir, "backups/worlds 2026-01-05 09.07.03/Two/level.dat"), "2");
+});
+
+test("without worlds there is nothing to back up", async () => {
+  const dir = gameFolder();
+  assert.deepEqual(await backUpWorlds(dir), { worlds: [], dir: null });
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
