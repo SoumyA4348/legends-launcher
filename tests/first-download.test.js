@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
-const { EventEmitter } = require("events");
+const { EventEmitter, errorMonitor } = require("events");
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
@@ -76,11 +76,10 @@ serve("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", JSON.st
 
 // Every request of the launcher and of the library ends here. `answer(url, res, body)` can do something else
 // with one and return true.
-const mojang = { requests: [], answer: null };
+const mojang = { requests: [], running: new Set(), answer: null };
 const server = http.createServer((req, res) => {
   const url = `https:/${req.url}`;
   const body = files.get(url);
-  mojang.requests.push(url);
   if (mojang.answer?.(url, res, body)) return;
   res.writeHead(body ? 200 : 404, { "Content-Length": body?.length ?? 0 }).end(body);
 });
@@ -101,7 +100,11 @@ test.before(async () => {
     const url = target instanceof URL || typeof target === "string" ? new URL(target) : target;
     const { signal } = rest.find((item) => typeof item === "object") || {};
     const to = { host: "127.0.0.1", port: server.address().port, path: `/${url.hostname || url.host}${url.pathname || url.path}`, signal };
-    return http.request(to, rest.find((item) => typeof item === "function"));
+    const request = http.request(to, rest.find((item) => typeof item === "function"));
+    mojang.requests.push(`https:/${to.path}`); // not in the server: a cancelled one can get there during the next start
+    mojang.running.add(request);
+    for (const end of [errorMonitor, "close"]) request.on(end, () => mojang.running.delete(request));
+    return request;
   };
   https.get = (...args) => https.request(...args).end();
   global.setTimeout = (run, ms, ...args) => wait(run, ms / 100, ...args); // the pauses between tries
@@ -239,14 +242,18 @@ test("a version installed by an older launcher still starts without internet", a
 });
 
 test("a connection lost among the sounds says so at once, and the next start gets only the rest", { timeout: 20000 }, async (t) => {
-  const { play, assertPlays } = player(t);
+  const { play, sound, assertPlays } = player(t);
+  const saved = () => SOUNDS.filter((_, i) => fs.existsSync(sound(i))).length;
   let sounds = 0;
   const first = await play((url, res) => {
-    if (!url.includes("resources.")) return false;
-    sounds += 1;
+    if (!url.includes("resources.") || ++sounds < 30) return false;
     if (sounds === 30) return true; // never answered: the others are gone first
-    return sounds > 30 && offline(url, res);
+    // The connection goes once the first 29 are on the disk, however slow that is.
+    const timer = setInterval(() => saved() === 29 && res.socket?.destroy(), 5);
+    res.on("close", () => clearInterval(timer));
+    return true;
   });
+  assert.equal(mojang.running.size, 0, "the message comes when the other downloads have stopped");
   assert.equal(first.game, null);
   assert.match(first.error, CANT_REACH);
   const second = await play();
@@ -291,16 +298,15 @@ test("a redirected download opens its file only once", async (t) => {
 
 test("sounds Mojang doesn't have don't stop the game, and 16 downloads run at once", async (t) => {
   const { play, sound, assertPlays } = player(t);
-  let running = 0;
+  const waiting = [];
   let most = 0;
+  let timer;
   const first = await play((url, res, body) => {
     if (SOUNDS.slice(0, 20).some((text) => url.endsWith(sha1(text)))) return status(404, "", "")(url, res);
     if (url.endsWith(sha1(SOUNDS[59]))) return status(500, "", "")(url, res);
-    most = Math.max(most, ++running);
-    wait(() => {
-      running -= 1;
-      res.end(body);
-    }, 20);
+    most = Math.max(most, waiting.push(() => res.end(body)));
+    clearTimeout(timer);
+    timer = wait(() => waiting.splice(0).forEach((send) => send()), 100); // answered when no more are coming
     return true;
   });
   assert.ok(first.game);
