@@ -10,6 +10,7 @@ function subscribe(channel, callback) {
 contextBridge.exposeInMainWorld("launcherApi", {
   start: (config) => ipcRenderer.invoke("launcher:start", config),
   stop: () => ipcRenderer.invoke("launcher:stop"),
+  setTheme: (dark) => ipcRenderer.invoke("launcher:theme", dark),
   openCrashReport: () => ipcRenderer.invoke("launcher:open-crash-report"),
   getAuth: () => ipcRenderer.invoke("launcher:auth-get"),
   login: () => ipcRenderer.invoke("launcher:auth-login"),

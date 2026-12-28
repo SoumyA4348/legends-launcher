@@ -383,6 +383,19 @@ async function askToCloseBoth() {
   return response === 1;
 }
 
+// Same colours as --paper and --text in styles.css.
+const WINDOW_COLORS = {
+  light: { color: "#faf8f4", symbolColor: "#262323" },
+  dark: { color: "#1d1a19", symbolColor: "#f4eee6" }
+};
+
+ipcMain.handle("launcher:theme", (_event, dark) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const colors = WINDOW_COLORS[dark === true ? "dark" : "light"];
+  mainWindow.setBackgroundColor(colors.color);
+  mainWindow.setTitleBarOverlay({ ...colors, height: 48 });
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1080,
@@ -393,13 +406,9 @@ function createWindow() {
     // Paint the app color immediately and only show once the first frame is ready,
     // so there is no white flash on startup.
     show: false,
-    backgroundColor: "#faf8f4",
+    backgroundColor: WINDOW_COLORS.light.color,
     titleBarStyle: "hidden",
-    titleBarOverlay: {
-      color: "#faf8f4",
-      symbolColor: "#262323",
-      height: 48
-    },
+    titleBarOverlay: { ...WINDOW_COLORS.light, height: 48 },
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

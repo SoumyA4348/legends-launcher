@@ -174,6 +174,28 @@ function currentInstance() {
   return instances.find((instance) => instance.id === selectedInstanceId) || instances[0];
 }
 
+// ---------- Theme ----------
+const THEMES = ["light", "dark", "system"];
+const themeInputs = [...document.querySelectorAll('input[name="theme"]')];
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+
+const getTheme = () => themeInputs.find((input) => input.checked)?.value || "light";
+
+function applyTheme() {
+  const dark = getTheme() === "dark" || (getTheme() === "system" && systemDark.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  scene.setNight(dark);
+  api.setTheme(dark); // the window buttons are drawn by Windows, outside the page
+}
+
+systemDark.addEventListener("change", applyTheme);
+themeInputs.forEach((input) =>
+  input.addEventListener("change", () => {
+    applyTheme();
+    saveSettings();
+  })
+);
+
 function loadSettings() {
   let saved = {};
   try {
@@ -187,6 +209,9 @@ function loadSettings() {
   if (saved.gameHeight) gameHeightInput.value = saved.gameHeight;
   gameFullscreenInput.checked = saved.gameFullscreen === true;
   behaviorInputs.forEach((input) => (input.checked = input.value === (saved.launcherBehavior === "minimize" ? "minimize" : "keep")));
+
+  themeInputs.forEach((input) => (input.checked = input.value === (THEMES.includes(saved.theme) ? saved.theme : "light")));
+  applyTheme();
 
   instances = readInstances(saved, { version: versionInput.defaultValue });
   selectedInstanceId = instances.some((i) => i.id === saved.selectedInstance) ? saved.selectedInstance : "default";
@@ -233,6 +258,7 @@ function saveSettings() {
     gameHeight: gameHeightInput.value,
     gameFullscreen: gameFullscreenInput.checked,
     launcherBehavior: getLauncherBehavior(),
+    theme: getTheme(),
     selectedInstance: selectedInstanceId,
     instances
   };

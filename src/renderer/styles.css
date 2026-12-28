@@ -27,6 +27,23 @@
   --accent: #c2621a;
   --emerald: #2e9b55;
   --redstone: #d64545;
+  --veil: rgba(250, 248, 244, 0.9);
+  --hero-sub: #3f3a37;
+  --text-halo: rgba(255, 255, 255, 0.7);
+  --logs: #262323;
+  --selected: #ffffff;
+  --knob: #b9b1a8;
+  --star-off: #ddd5c9;
+  --secondary-hover: #3d3838;
+  --secondary-edge: #0d0b0b;
+  --busy-rest: var(--paper-deep);
+  --busy-text: var(--text);
+  --disabled-edge: #ddd5c8;
+  --running: #dcefe2;
+  --running-edge: #bfdcc8;
+  --running-text: #1f7a43;
+  --stop: #f8dfdc;
+  --stop-edge: #eebdb7;
 
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-pixel: "Pixelify Sans", var(--font);
@@ -34,6 +51,43 @@
   --topbar-h: 48px;
   --bar-h: 104px;
   --gutter: 48px;
+}
+
+/* Evening: the same page after sunset, lit by the lantern. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #1d1a19;
+  --paper-deep: #37312e;
+  --panel: rgba(40, 36, 34, 0.94);
+  --panel-solid: #282422;
+  --glass: rgba(29, 26, 25, 0.82);
+  --field: #1b1817;
+  --line: rgba(255, 246, 235, 0.1);
+  --line-strong: rgba(255, 246, 235, 0.22);
+  --hover: rgba(255, 246, 235, 0.08);
+  --text: #f4eee6;
+  --text-muted: #beb4aa;
+  --text-faint: #9a9087;
+  --accent: #f2a05a;
+  --emerald: #56c583;
+  --redstone: #f2807a;
+  --veil: rgba(29, 26, 25, 0.9);
+  --hero-sub: #e6ddd2;
+  --text-halo: rgba(0, 0, 0, 0.55);
+  --logs: #141211;
+  --selected: #4b433e;
+  --knob: #8f857c;
+  --star-off: #554c46;
+  --secondary-hover: #ffffff;
+  --secondary-edge: #c4b9ab;
+  --busy-rest: #b8a58d;
+  --busy-text: var(--torch-ink);
+  --disabled-edge: #2a2522;
+  --running: #1f3d2b;
+  --running-edge: #162d1f;
+  --running-text: #8fdcab;
+  --stop: #4a2422;
+  --stop-edge: #361917;
 }
 
 * {
@@ -252,7 +306,7 @@ button {
 .scene-dim {
   position: absolute;
   inset: 0;
-  background: rgba(250, 248, 244, 0.9);
+  background: var(--veil);
   opacity: 0;
   transition: opacity 0.25s;
   pointer-events: none;
@@ -297,15 +351,15 @@ button {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-muted);
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
+  text-shadow: 0 1px 0 var(--text-halo);
 }
 
 .hero-sub {
   margin-top: 16px;
   max-width: 52ch;
   font-size: 17px;
-  color: #3f3a37;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
+  color: var(--hero-sub);
+  text-shadow: 0 1px 0 var(--text-halo);
 }
 
 .server {
@@ -490,7 +544,7 @@ select option {
 
 .progress-track {
   height: 8px;
-  background: rgba(38, 35, 35, 0.08);
+  background: var(--hover);
   overflow: hidden;
 }
 
@@ -572,30 +626,30 @@ select option {
 
 .play-btn.secondary {
   background: var(--text);
-  box-shadow: inset 0 -6px 0 #0d0b0b;
+  box-shadow: inset 0 -6px 0 var(--secondary-edge);
   color: var(--paper);
 }
 
 .play-btn.secondary:hover:not(:disabled) {
-  background: #3d3838;
+  background: var(--secondary-hover);
 }
 
 /* While setting up, the button itself fills like a progress bar. */
 .play-btn.busy {
-  background: linear-gradient(90deg, var(--torch) var(--pct), var(--paper-deep) var(--pct));
+  background: linear-gradient(90deg, var(--torch) var(--pct), var(--busy-rest) var(--pct));
   box-shadow: inset 0 -6px 0 rgba(38, 35, 35, 0.12);
-  color: var(--text);
+  color: var(--busy-text);
 }
 
 .play-btn.running {
-  background: #dcefe2;
-  box-shadow: inset 0 -6px 0 #bfdcc8;
-  color: #1f7a43;
+  background: var(--running);
+  box-shadow: inset 0 -6px 0 var(--running-edge);
+  color: var(--running-text);
 }
 
 .play-btn:disabled:not(.busy):not(.running) {
   background: var(--paper-deep);
-  box-shadow: inset 0 -6px 0 #ddd5c8;
+  box-shadow: inset 0 -6px 0 var(--disabled-edge);
   color: var(--text-faint);
   cursor: default;
 }
@@ -837,6 +891,10 @@ input::placeholder {
   border-radius: 8px;
 }
 
+.segmented.three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .segmented label {
   cursor: pointer;
 }
@@ -858,7 +916,7 @@ input::placeholder {
 }
 
 .segmented input:checked + span {
-  background: var(--panel-solid);
+  background: var(--selected);
   color: var(--text);
   box-shadow: 0 1px 2px rgba(38, 35, 35, 0.16);
 }
@@ -910,7 +968,7 @@ input::placeholder {
   width: 14px;
   height: 14px;
   border-radius: 2px;
-  background: #b9b1a8;
+  background: var(--knob);
   transition: transform 0.15s, background 0.15s;
 }
 
@@ -1059,7 +1117,7 @@ input[type="range"] {
   min-height: 0;
   overflow-y: auto;
   padding: 14px 16px;
-  background: #262323;
+  background: var(--logs);
   border: 1px solid transparent;
   border-radius: 6px;
   font-family: var(--font-mono);
@@ -1107,7 +1165,7 @@ input[type="range"] {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(38, 35, 35, 0.18);
+  background: var(--line-strong);
   border-radius: 5px;
   border: 2px solid transparent;
   background-clip: padding-box;
@@ -1175,8 +1233,8 @@ input[type="range"] {
 
 /* While the game runs, the play button becomes Stop. */
 .play-btn.running:hover:not(:disabled) {
-  background: #f8dfdc;
-  box-shadow: inset 0 -6px 0 #eebdb7;
+  background: var(--stop);
+  box-shadow: inset 0 -6px 0 var(--stop-edge);
   color: var(--redstone);
 }
 
@@ -1457,7 +1515,7 @@ input[type="range"] {
 .stars button {
   font-size: 32px;
   line-height: 1;
-  color: #ddd5c9;
+  color: var(--star-off);
   transition: color 0.1s, transform 0.1s;
 }
 

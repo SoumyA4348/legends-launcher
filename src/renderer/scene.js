@@ -8,7 +8,8 @@
   const PIXEL = 4; // screen pixels per art pixel
   const FPS = 8;
   const GROUND_CSS = 104; // keep in sync with --bar-h: the bottom bar sits on this paper band
-  const PAPER = "#faf8f4";
+  const PAPER = { day: "#faf8f4", night: "#1d1a19" }; // --paper in styles.css
+  const DUSK = "#4d5c96"; // multiplied over the whole view in the dark theme; the lantern stays lit
 
   const SKY = ["#4ba3e4", "#58abe8", "#66b4ec", "#76bdef", "#88c7f1", "#9cd1f3", "#b2dbf5", "#c9e6f7", "#ddf0f8"];
   const CLOUD = ["#ffffff", "#e4f0f9", "#cde1f0"]; // body, shade, base
@@ -80,6 +81,8 @@
   let seed = "default";
   let skyLayer = null;
   let terrainLayer = null;
+  let paperLayer = null;
+  let night = false;
   let clouds = [];
   let birds = [];
   let sparkles = [];
@@ -88,6 +91,8 @@
   let active = true;
   let timer = null;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  const paper = () => (night ? PAPER.night : PAPER.day);
 
   function offscreen(width = W, height = H) {
     const layer = document.createElement("canvas");
@@ -383,24 +388,26 @@
     boat = reach > 48 ? { from: 6, to: reach - 8, y: boatY, speed: 0.5 + rand() * 0.4, phase: rand() } : null;
 
     // Both edges dissolve into the paper bars, pixel by pixel, catching a few flowers.
+    paperLayer = offscreen();
+    const edge = paperLayer.getContext("2d");
+    edge.fillStyle = paper();
     for (let y = groundTop - 5; y < groundTop + 2; y++) {
       const p = (y - (groundTop - 5)) / 7;
       for (let x = 0; x < W; x++) {
         const r = rand();
-        if (r < p) {
-          g.fillStyle = PAPER;
-          g.fillRect(x, y, 1, 1);
+        // Below the grass the sky shows through: pale like the paper by day, but not at night.
+        if (r < p || (night && y >= groundTop)) {
+          edge.fillRect(x, y, 1, 1);
         } else if (r < p + 0.04) {
           g.fillStyle = pick(rand, FLOWERS);
           g.fillRect(x, y, 1, 1);
         }
       }
     }
-    g.fillStyle = PAPER;
-    g.fillRect(0, groundTop + 2, W, H - groundTop - 2);
+    edge.fillRect(0, groundTop + 2, W, H - groundTop - 2);
     for (let y = 0; y < 2; y++) {
       for (let x = 0; x < W; x++) {
-        if (rand() < (y === 0 ? 0.6 : 0.25)) g.fillRect(x, y, 1, 1);
+        if (rand() < (y === 0 ? 0.6 : 0.25)) edge.fillRect(x, y, 1, 1);
       }
     }
     return layer;
@@ -443,8 +450,9 @@
       // Too small to paint (e.g. hidden): leave a plain paper backdrop.
       skyLayer = offscreen();
       terrainLayer = offscreen();
-      const g = skyLayer.getContext("2d");
-      g.fillStyle = PAPER;
+      paperLayer = offscreen();
+      const g = paperLayer.getContext("2d");
+      g.fillStyle = paper();
       g.fillRect(0, 0, W, H);
       clouds = [];
       birds = [];
@@ -488,13 +496,6 @@
       drawBoat(ctx, Math.round(boat.from + (heading > 0 ? travel : span * 2 - travel)), boat.y, heading);
     }
 
-    if (lantern) {
-      ctx.fillStyle = LANTERN.halo;
-      ctx.fillRect(lantern.x - 2, lantern.y - 2, lantern.w + 4, lantern.h + 4);
-      ctx.fillStyle = LANTERN.glow[Math.sin(t * 6.5) > 0.3 ? 1 : 0];
-      ctx.fillRect(lantern.x, lantern.y, lantern.w, lantern.h);
-    }
-
     ctx.fillStyle = BIRD;
     for (const bird of birds) {
       const x = Math.round(((bird.x + t * bird.speed) % (W + 6)) - 3);
@@ -506,6 +507,22 @@
         ctx.fillRect(x, bird.y + 1, 3, 1);
       }
     }
+
+    if (night) {
+      ctx.globalCompositeOperation = "multiply";
+      ctx.fillStyle = DUSK;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = "source-over";
+    }
+
+    if (lantern) {
+      ctx.fillStyle = LANTERN.halo;
+      ctx.fillRect(lantern.x - 2, lantern.y - 2, lantern.w + 4, lantern.h + 4);
+      ctx.fillStyle = LANTERN.glow[Math.sin(t * 6.5) > 0.3 ? 1 : 0];
+      ctx.fillRect(lantern.x, lantern.y, lantern.w, lantern.h);
+    }
+
+    ctx.drawImage(paperLayer, 0, 0);
   }
 
   function loop() {
@@ -527,6 +544,11 @@
     setSeed(value) {
       if (value === seed && skyLayer) return;
       seed = String(value);
+      rebuild();
+    },
+    setNight(value) {
+      if (night === Boolean(value)) return;
+      night = Boolean(value);
       rebuild();
     },
     setActive(value) {
