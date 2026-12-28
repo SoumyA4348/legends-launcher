@@ -105,6 +105,13 @@ async function fetchVersionManifest(fetchJson) {
   return manifestCache;
 }
 
+// What Mojang says about one version: its files and the Java it needs. Null when there is no such version.
+async function fetchVersionInfo(version, fetchJson) {
+  const manifest = await fetchVersionManifest(fetchJson);
+  const entry = manifest.versions.find((v) => v.id === version);
+  return entry ? fetchJson(entry.url) : null;
+}
+
 // Reads the Java major a Minecraft version needs. Prefers the already-downloaded version
 // JSON (works offline), then Mojang's manifest. Falls back to 21 when unknown.
 async function getRequiredJavaMajor(version, { minecraftRoot, fetchJson }) {
@@ -127,10 +134,8 @@ async function getRequiredJavaMajor(version, { minecraftRoot, fetchJson }) {
   if (known[version]) return normalizeJavaMajor(known[version]);
 
   try {
-    const manifest = await fetchVersionManifest(fetchJson);
-    const entry = manifest.versions.find((v) => v.id === version);
-    if (!entry) return 21;
-    const versionJson = await fetchJson(entry.url);
+    const versionJson = await fetchVersionInfo(version, fetchJson);
+    if (!versionJson) return 21;
     // Versions older than 1.17 have no javaVersion field and run on Java 8.
     const major = normalizeJavaMajor(versionJson.javaVersion?.majorVersion || 8);
     try {
@@ -240,6 +245,7 @@ module.exports = {
   normalizeJavaMajor,
   folderMatchesMajor,
   findJava,
+  fetchVersionInfo,
   getRequiredJavaMajor,
   provisionJava,
   listReleaseVersions,
