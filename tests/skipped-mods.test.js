@@ -17,7 +17,12 @@ let gameOptions = null; // what the last launch gave the fake game
 let gameScaling; // Windows' scaling switch it was started with
 const stubs = {
   electron: { app: { getPath: () => dataDir } },
-  "./java": { ...java, getRequiredJavaMajor: async () => 25, findJava: () => "java.exe" },
+  "./java": {
+    ...java,
+    getRequiredJavaMajor: async () => 25,
+    findJava: () => "java.exe",
+    fetchVersionInfo: async () => ({ libraries: [] })
+  },
   "minecraft-launcher-core": {
     Client: class extends EventEmitter {
       async launch(options) {
@@ -136,6 +141,17 @@ test("mods with no build are reported on a fresh launch, a cached one and an off
 
   builds.zoomify = release("zoomify");
   assert.deepEqual(await profile.prepare(mods), [], "no longer reported once a build exists");
+});
+
+test("a Fabric profile that was only written halfway is downloaded again", async () => {
+  builds = { sodium: release("sodium") };
+  const profile = newProfile("half");
+  await profile.prepare([mod("sodium", "Sodium")]);
+  const id = `fabric-loader-0.20.1-${VERSION}`;
+  const file = path.join(dataDir, "half", "root", "versions", id, `${id}.json`);
+  fs.writeFileSync(file, '{"id": "fab');
+  await profile.prepare([mod("sodium", "Sodium")]);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).id, "fabric");
 });
 
 test("a library with no Fabric build is not reported: Zoomify lists one that is only for Forge", async () => {

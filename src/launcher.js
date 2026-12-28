@@ -9,6 +9,7 @@ const { createChaos } = require("./chaos");
 const { withRetry } = require("./retry");
 const { readMods, findClash } = require("./mod-compat");
 const { beginBorderless, endBorderless, makeBorderless } = require("./borderless");
+const { createGameDownloads, useGameDownloads } = require("./game-downloads");
 
 const PARKOUR_SPEEDRUNNER_MODS = [
   { projects: ["fabric-api", "legacy-fabric-api"], name: "Fabric API" },
@@ -267,11 +268,21 @@ function fetchJson(url, timeoutMs = 15000) {
 
 const chaosRequestFile = chaos.wrap("downloadFile", requestFile);
 function downloadFile(url, destinationPath, { retries = 2, ...options } = {}) {
-  return withRetry(() => chaosRequestFile(url, destinationPath, options), { attempts: retries + 1 });
+  return withRetry(() => chaosRequestFile(url, destinationPath, options), {
+    attempts: retries + 1,
+    signal: options.signal
+  });
+}
+
+// What the player reads when a server can't be reached or its answer is no good.
+function connectionError(url, error, reason = error.code || error.message) {
+  const message = `Can't reach ${new URL(url).hostname} (${reason}). Check your internet connection.`;
+  return Object.assign(new Error(message, { cause: error }), { code: error.code });
 }
 
 function requestJson(url, timeoutMs) {
   return new Promise((resolve, reject) => {
+    const fail = (error, reason) => reject(connectionError(url, error, reason));
     // Modrinth asks API clients to identify themselves.
     const req = https.get(url, { headers: { "User-Agent": "SoumyA4348/legends-launcher" } }, (response) => {
       if (response.statusCode && response.statusCode >= 400) {
@@ -283,7 +294,7 @@ function requestJson(url, timeoutMs) {
       }
 
       // A connection cut mid-answer never reaches "end"; without this the launch hangs.
-      response.on("error", reject);
+      response.on("error", fail);
 
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
@@ -291,20 +302,23 @@ function requestJson(url, timeoutMs) {
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
         } catch (error) {
-          reject(error);
+          fail(error, "unexpected answer"); // e.g. the login page of a public Wi-Fi
         }
       });
     });
 
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`Request timed out after ${timeoutMs}ms for ${url}`));
+      req.destroy(new Error("timed out"));
     });
 
-    req.on("error", reject);
+    req.on("error", fail);
   });
 }
 
-function requestFile(url, destinationPath, { maxRedirects = 5, onProgress = null, timeoutMs = 30000 } = {}) {
+// The file only gets its real name once all of it is there and it is the right one (`sha1`, or `isDamaged(path)`
+// where the hash isn't known). `signal` cancels it.
+function requestFile(url, destinationPath, options = {}) {
+  const { maxRedirects = 5, onProgress = null, timeoutMs = 30000, sha1 = null, isDamaged = null, signal } = options;
   return new Promise((resolve, reject) => {
     if (maxRedirects <= 0) {
       reject(new Error(`Too many redirects when downloading ${url}`));
@@ -312,32 +326,36 @@ function requestFile(url, destinationPath, { maxRedirects = 5, onProgress = null
     }
 
     const tempPath = `${destinationPath}.tmp`;
-    const file = fs.createWriteStream(tempPath);
+    let file = null; // opened when the download itself begins: after a redirect the same name is needed again
 
-    const cleanup = () => {
-      try {
-        file.close();
-      } catch (_e) {}
-      try {
-        if (fs.existsSync(tempPath)) {
+    // Over only once the file is closed. Windows doesn't let the next try open it before that.
+    let failed = false;
+    const fail = (error) => {
+      if (failed) return; // the first problem is the one to tell
+      failed = true;
+      request.destroy();
+      const remove = () => {
+        try {
           fs.rmSync(tempPath, { force: true });
-        }
-      } catch (_e) {}
+        } catch (_e) {}
+        reject(error);
+      };
+      if (!file) reject(error);
+      else if (file.destroy().closed) remove();
+      else file.once("close", remove);
     };
 
-    const request = https.get(url, (response) => {
+    const request = https.get(url, { signal }, (response) => {
       if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        cleanup();
         response.resume();
         const redirectUrl = new URL(response.headers.location, url).toString();
-        requestFile(redirectUrl, destinationPath, { maxRedirects: maxRedirects - 1, onProgress, timeoutMs })
+        requestFile(redirectUrl, destinationPath, { ...options, maxRedirects: maxRedirects - 1 })
           .then(resolve)
           .catch(reject);
         return;
       }
 
       if (response.statusCode && response.statusCode >= 400) {
-        cleanup();
         response.resume();
         const error = new Error(`Download failed (${response.statusCode}) for ${url}`);
         error.statusCode = response.statusCode;
@@ -345,12 +363,16 @@ function requestFile(url, destinationPath, { maxRedirects = 5, onProgress = null
         return;
       }
 
-      // A connection cut mid-body never reaches "finish"; without this the launch hangs.
-      response.on("error", (error) => {
-        cleanup();
-        reject(error);
+      file = fs.createWriteStream(tempPath);
+      file.on("error", (error) => {
+        fail(error.code === "ENOSPC" ? new Error("Your disk is full. Free up some space and try again.") : error);
       });
 
+      // A connection cut mid-body never reaches "finish"; without this the launch hangs.
+      response.on("error", (error) => fail(connectionError(url, error)));
+
+      const hash = sha1 ? crypto.createHash("sha1") : null;
+      if (hash) response.on("data", (chunk) => hash.update(chunk));
       if (onProgress) {
         const total = Number.parseInt(response.headers["content-length"], 10) || 0;
         let received = 0;
@@ -363,38 +385,41 @@ function requestFile(url, destinationPath, { maxRedirects = 5, onProgress = null
       file.on("finish", () => {
         file.close((err) => {
           if (err) {
-            cleanup();
-            reject(err);
+            fail(err);
+            return;
+          }
+          if (hash ? hash.digest("hex") !== sha1 : isDamaged?.(tempPath)) {
+            fail(connectionError(url, new Error("damaged file")));
             return;
           }
           try {
             fs.renameSync(tempPath, destinationPath);
             resolve();
           } catch (renameErr) {
-            cleanup();
-            reject(renameErr);
+            fail(renameErr);
           }
         });
       });
     });
 
     request.setTimeout(timeoutMs, () => {
-      request.destroy(new Error(`Download stalled for ${timeoutMs}ms: ${url}`));
+      request.destroy(new Error("timed out"));
     });
 
-    request.on("error", (error) => {
-      cleanup();
-      reject(error);
-    });
-
-    file.on("error", (error) => {
-      cleanup();
-      reject(error);
-    });
+    request.on("error", (error) => fail(connectionError(url, error)));
   });
 }
 
-function forcePerformanceVideoSettings(minecraftRoot, hooks) {
+// Null for a file that is missing or was only written halfway.
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (_error) {
+    return null;
+  }
+}
+
+function forcePerformanceVideoSettings(minecraftRoot, hooks, version) {
   const optionsPath = path.join(minecraftRoot, "options.txt");
   const requiredSettings = {
     enableVsync: "false",
@@ -431,6 +456,13 @@ function forcePerformanceVideoSettings(minecraftRoot, hooks) {
       parsed[key] = value;
       changed = true;
     }
+  }
+
+  // Newer versions go up to 32, and 1.7 crashes with that as soon as a world opens.
+  if (/^1\.7\./.test(version) && Number(parsed.renderDistance) > 16) {
+    parsed.renderDistance = "16";
+    changed = true;
+    hooks.onStatus("Render distance lowered to 16 chunks, the most Minecraft 1.7 can draw.");
   }
 
   if (!changed && fs.existsSync(optionsPath)) {
@@ -740,7 +772,7 @@ async function resolveMod(mod, { version, loaders, hooks }) {
   }
 
   if ((!Array.isArray(modVersions) || modVersions.length === 0) && unreachable) {
-    throw new Error(`Could not reach Modrinth for ${mod.name}: ${unreachable.message}`);
+    throw new Error(`Couldn't download ${mod.name}. ${unreachable.message}`);
   }
   if (!Array.isArray(modVersions) || modVersions.length === 0) {
     hooks.onStatus(`Skipped ${mod.name}: no Fabric build for ${version}.`);
@@ -874,30 +906,36 @@ function isJarCorruptedCached(jarPath, cache) {
   return corrupted;
 }
 
-function validateAndRepairLibraries(minecraftRoot, hooks, cache = null) {
-  const librariesDir = path.join(minecraftRoot, "libraries");
-  if (!fs.existsSync(librariesDir)) {
-    return;
-  }
+// Removes what an older launcher left half downloaded, or what broke since, so it is downloaded again: MCLC only
+// looks whether a file is there.
+function removeDamagedGameFiles(minecraftRoot, versionId, hooks, cache) {
+  const damaged = [path.join(minecraftRoot, "libraries"), path.join(minecraftRoot, "versions", versionId)]
+    .filter((dir) => fs.existsSync(dir))
+    .flatMap((dir) => walkDir(dir, ".jar"))
+    .filter((jarPath) => isJarCorruptedCached(jarPath, cache));
+  const assetList = path.join(minecraftRoot, "assets", "indexes", `${versionId}.json`);
+  if (fs.existsSync(assetList) && !readJson(assetList)?.objects) damaged.push(assetList);
 
-  const jars = walkDir(librariesDir, ".jar");
-  let deletedCount = 0;
-
-  for (const jarPath of jars) {
-    if (isJarCorruptedCached(jarPath, cache)) {
-      try {
-        fs.rmSync(jarPath, { force: true });
-        hooks.onStatus(`Removed corrupted library: ${path.basename(jarPath)}`);
-        deletedCount += 1;
-      } catch (_error) {
-        // ignore deletion errors
-      }
+  for (const file of damaged) {
+    try {
+      fs.rmSync(file, { force: true });
+      hooks.onStatus(`Removed a damaged game file, it will be downloaded again: ${path.basename(file)}`);
+    } catch (_error) {
+      // ignore deletion errors
     }
   }
+}
 
-  if (deletedCount > 0) {
-    hooks.onStatus("Corrupted libraries removed. They will be re-downloaded on launch.");
-  }
+// MCLC can also get a version's details itself, but when the connection dropped during that, Windows showed an
+// error box and the launch never ended.
+async function ensureVersionInfo(version, versionId, minecraftRoot) {
+  const versionDir = path.join(minecraftRoot, "versions", versionId);
+  const infoPath = path.join(versionDir, `${version}.json`);
+  if (readJson(infoPath)?.libraries) return;
+  const info = await java.fetchVersionInfo(version, fetchJson);
+  if (!info) throw new Error(`"${version}" is not a Minecraft version.`);
+  fs.mkdirSync(versionDir, { recursive: true });
+  fs.writeFileSync(infoPath, JSON.stringify(info));
 }
 
 function validateAndRepairMods(minecraftRoot, hooks, cache = null) {
@@ -967,33 +1005,6 @@ function pruneManagedMods(minecraftRoot, selectedFiles, hooks) {
   if (removedCount > 0) {
     hooks.onStatus(`Cleaned ${removedCount} incompatible or old mod(s) for version.`);
   }
-}
-
-const DOWNLOAD_CONNECTIONS = 16;
-
-// MCLC SHA-1-hashes every asset (~800 MB) and native on every launch. Route its checks
-// through the verified cache so only new or changed files are hashed.
-let activeVerifiedCache = null;
-
-function useVerifiedCacheForMclc(cache) {
-  activeVerifiedCache = cache;
-  const Handler = require("minecraft-launcher-core/components/handler");
-  if (Handler.prototype.checkSum.usesVerifiedCache) {
-    return;
-  }
-  const original = Handler.prototype.checkSum;
-  const cachedCheckSum = async function (hash, file) {
-    if (activeVerifiedCache?.has(file, hash)) {
-      return true;
-    }
-    const ok = await original.call(this, hash, file);
-    if (ok) {
-      activeVerifiedCache?.add(file, hash);
-    }
-    return ok;
-  };
-  cachedCheckSum.usesVerifiedCache = true;
-  Handler.prototype.checkSum = cachedCheckSum;
 }
 
 // Fabric and Modrinth are asked for updates at most once a day; in between, an unchanged mod
@@ -1106,7 +1117,7 @@ async function prepareModdedProfile(version, minecraftRoot, gameDir, mods, hooks
   const cacheUsable =
     prevState.modsKey === modsKey &&
     Boolean(cachedProfile) &&
-    fs.existsSync(path.join(minecraftRoot, "versions", cachedProfile, `${cachedProfile}.json`)) &&
+    Boolean(readJson(path.join(minecraftRoot, "versions", cachedProfile, `${cachedProfile}.json`))) &&
     // basename: never let a tampered state file point outside the mods folder
     prevState.files.every((file) => fs.existsSync(path.join(modsDir, path.basename(String(file)))));
   // Skipped mods are saved with the list, so a launch from disk still reports them.
@@ -1298,7 +1309,7 @@ async function launchMinecraft(config, hooks) {
   }
   hooks.onSkipped?.(skipped);
 
-  forcePerformanceVideoSettings(gameDir, hooks);
+  forcePerformanceVideoSettings(gameDir, hooks, version);
 
   const options = {
     // 1.7 and 1.8 ask for the account's properties as text. The sign-in gives an object, which never
@@ -1331,34 +1342,45 @@ async function launchMinecraft(config, hooks) {
     ...serverJoinOptions(version, serverHost, serverPort),
     overrides: {
       detached: false,
-      // MCLC's default of 2 connections makes a first install crawl through ~4,000 asset files.
-      maxSockets: DOWNLOAD_CONNECTIONS,
       ...(gameDir !== minecraftRoot ? { gameDirectory: gameDir } : {})
     }
   };
 
   const verified = new VerifiedCache(minecraftRoot);
-  useVerifiedCacheForMclc(verified);
-  validateAndRepairLibraries(minecraftRoot, hooks, verified);
+  const downloads = createGameDownloads({ cache: verified, downloadFile, isJarCorrupted, onStatus: hooks.onStatus });
+  useGameDownloads(launcher, downloads);
+  const versionId = launchVersion.custom || version;
+  removeDamagedGameFiles(minecraftRoot, versionId, hooks, verified);
   validateAndRepairMods(gameDir, hooks, verified);
   hooks.onStatus(`Preparing Minecraft ${version} for ${username}...`);
 
   launcher.on("debug", (line) => hooks.onStatus(`DEBUG: ${line}`));
-  launcher.on("data", (line) => hooks.onStatus(line));
-  // MCLC reports { type, task: <done>, total } per file group (assets, natives, classes...).
+  // Versions before 1.6 say this and end with code 1 when the player closes their window.
+  let closedByPlayer = false;
+  launcher.on("data", (line) => {
+    closedByPlayer ||= /^Someone is closing me!/m.test(line);
+    hooks.onStatus(line);
+  });
+  // MCLC reports { type, task: <done>, total } per file group (assets, natives, classes...). Its count goes on
+  // from the last launch if that one failed, so the files are counted here.
+  const done = {};
   launcher.on("progress", (event) => {
     if (!event || !Number.isFinite(event.task) || !Number.isFinite(event.total)) {
       return;
     }
+    done[event.type] = event.task === 0 ? 0 : (done[event.type] || 0) + 1;
     onProgress({
       stage: "game",
       label: GAME_PROGRESS_LABELS[event.type] || "Downloading game files",
-      current: event.task,
+      current: done[event.type],
       total: event.total
     });
   });
+  launcher.onGameJarProgress = (current, total) =>
+    onProgress({ stage: "game", label: "Downloading Minecraft", current, total, unit: "bytes" });
   // A non-zero exit code means the game crashed; surface it as an error, not a normal close.
-  launcher.on("close", (code) => {
+  launcher.on("close", (exitCode) => {
+    const code = closedByPlayer ? 0 : exitCode;
     exitOnce(
       code
         ? `Launch error: Minecraft exited unexpectedly (code ${code}). Open the console for details.`
@@ -1374,12 +1396,13 @@ async function launchMinecraft(config, hooks) {
 
   try {
     onProgress({ stage: "game", label: "Checking game files", current: 0, total: 0 });
+    await ensureVersionInfo(version, versionId, minecraftRoot);
     minecraftProcess = await withScalingOff(version, () => launcher.launch(options));
-    onProgress({ stage: "launching", label: "Starting Minecraft", current: 0, total: 0 });
     if (!minecraftProcess) {
-      exitOnce("Launch error: Minecraft process did not start.");
-      throw new Error("Minecraft process did not start.");
+      await downloads.stop(new Error("Minecraft process did not start."));
+      throw downloads.problem;
     }
+    onProgress({ stage: "launching", label: "Starting Minecraft", current: 0, total: 0 });
     if (borderlessDir) makeBorderless(minecraftProcess.pid);
 
     minecraftProcess.on("close", () => {
@@ -1432,7 +1455,6 @@ module.exports = {
   isJarCorrupted,
   forcePerformanceVideoSettings,
   prepareModdedProfile,
-  useVerifiedCacheForMclc,
   readManagedModsState,
   pruneManagedMods,
   validateAndRepairMods
