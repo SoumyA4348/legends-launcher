@@ -1,4 +1,5 @@
-// First starts that go wrong, with the real download code and a pretend Mojang: no internet, no Java, no game.
+// Whole starts, most of them first ones that go wrong, with the real download code and a pretend Mojang: no internet,
+// no Java, no game.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
@@ -123,12 +124,16 @@ function player(t) {
   const play = async (answer = null, version = "1.6.4") => {
     process.env.LEGENDS_DATA_DIR = data;
     Object.assign(mojang, { requests: [], answer });
-    const result = { game: null, error: null, progress: [] };
+    const result = { game: null, error: null, progress: [], exit: null };
     Client.prototype.startMinecraft = () => (result.game = Object.assign(new EventEmitter(), { pid: 0, exitCode: null }));
-    const hooks = { onStatus() {}, onExit() {}, onProgress: (event) => result.progress.push(event) };
+    const hooks = {
+      onStatus() {},
+      onExit: (exit) => (result.exit = exit),
+      onProgress: (event) => result.progress.push(event)
+    };
     const auth = { name: "Player", access_token: "token", uuid: "1", meta: { type: "msa" } };
-    await launcher.launchMinecraft({ version, auth }, hooks).catch((error) => (result.error = error.message));
-    return { ...result, requests: mojang.requests };
+    const started = await launcher.launchMinecraft({ version, auth }, hooks).catch((error) => (result.error = error.message));
+    return Object.assign(result, { requests: mojang.requests, launcher: started.launcher });
   };
   const write = (file, content) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -312,4 +317,16 @@ test("a full disk and a version that doesn't exist are named", async (t) => {
   const full = Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
   t.mock.method(fs, "createWriteStream", () => new Writable({ write: (_chunk, _encoding, done) => done(full) }));
   assert.equal((await play()).error, "Your disk is full. Free up some space and try again.");
+});
+
+test("closing the window of a version before 1.6 isn't a crash", async (t) => {
+  const { play } = player(t);
+  const codeAfter = async (lastWords) => {
+    const run = await play(null, "1.5.2");
+    run.launcher.emit("data", lastWords);
+    run.launcher.emit("close", 1);
+    return run.exit.code;
+  };
+  assert.equal(await codeAfter("Someone is closing me!\r\n"), 0);
+  assert.equal(await codeAfter("[CHAT] <Steve> Someone is closing me!\r\n"), 1, "a player who writes that changes nothing");
 });

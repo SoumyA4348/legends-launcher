@@ -1353,7 +1353,12 @@ async function launchMinecraft(config, hooks) {
   hooks.onStatus(`Preparing Minecraft ${version} for ${username}...`);
 
   launcher.on("debug", (line) => hooks.onStatus(`DEBUG: ${line}`));
-  launcher.on("data", (line) => hooks.onStatus(line));
+  // Versions before 1.6 say this and end with code 1 when the player closes their window.
+  let closedByPlayer = false;
+  launcher.on("data", (line) => {
+    closedByPlayer ||= /^Someone is closing me!/m.test(line);
+    hooks.onStatus(line);
+  });
   // MCLC reports { type, task: <done>, total } per file group (assets, natives, classes...). Its count goes on
   // from the last launch if that one failed, so the files are counted here.
   const done = {};
@@ -1372,7 +1377,8 @@ async function launchMinecraft(config, hooks) {
   launcher.onGameJarProgress = (current, total) =>
     onProgress({ stage: "game", label: "Downloading Minecraft", current, total, unit: "bytes" });
   // A non-zero exit code means the game crashed; surface it as an error, not a normal close.
-  launcher.on("close", (code) => {
+  launcher.on("close", (exitCode) => {
+    const code = closedByPlayer ? 0 : exitCode;
     exitOnce(
       code
         ? `Launch error: Minecraft exited unexpectedly (code ${code}). Open the console for details.`
