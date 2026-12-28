@@ -386,6 +386,8 @@ function toggleNewInstanceRow(show, instanceToRename = null) {
   newInstanceRow.hidden = !show;
   newInstanceName.value = renamingInstance?.name || "";
   newInstanceName.classList.remove("invalid");
+  $("copyOptionsRow").hidden = !show || Boolean(renamingInstance);
+  $("copyOptionsText").textContent = `Copy controls, options and server list from "${currentInstance().name}"`;
   $("createInstanceBtn").textContent = renamingInstance ? "Rename" : "Create";
   if (show) newInstanceName.select();
 }
@@ -394,7 +396,7 @@ function slugify(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "instance";
 }
 
-function submitInstanceName() {
+async function submitInstanceName() {
   const name = newInstanceName.value.trim();
   if (!name) {
     newInstanceName.classList.add("invalid");
@@ -418,7 +420,9 @@ function submitInstanceName() {
   toggleNewInstanceRow(false);
   applyInstance();
   onSettingsChanged();
-  toast(`Created instance "${name}".`);
+  const result = $("copyOptions").checked ? await api.copyOptions(base.id, id).catch(() => null) : { ok: true };
+  if (result?.ok) toast(`Created instance "${name}".`);
+  else toast(`Created instance "${name}", but its options could not be copied.`, true);
   api.track("instance_created", { instances: instances.length }).catch(() => {});
 }
 

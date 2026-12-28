@@ -5,6 +5,7 @@ const os = require("os");
 const { exec, execFile } = require("child_process");
 // msmc and discord-rpc are required where first used, so they don't delay the window.
 const { launchMinecraft, getInstanceDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
+const { copyOptions } = require("./src/game-files");
 const { guardClose } = require("./src/close-guard");
 const { listReleaseVersions } = require("./src/java");
 const { pingServer } = require("./src/server-status");
@@ -1066,6 +1067,14 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   return { ok: true };
+});
+
+ipcMain.handle("launcher:instance-copy-options", async (_event, fromId, toId) => {
+  try {
+    return { ok: true, copied: await copyOptions(getInstanceDir(fromId), getInstanceDir(toId)) };
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
 });
 
 // Only the report found by the last crash can be opened: the renderer never supplies a path.

@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld("launcherApi", {
   openGameFolder: (instanceId) => ipcRenderer.invoke("launcher:open-game-folder", instanceId),
   searchMods: (query, version, type) => ipcRenderer.invoke("launcher:mods-search", query, version, type),
   deleteInstance: (instanceId, name) => ipcRenderer.invoke("launcher:instance-delete", instanceId, name),
+  copyOptions: (fromId, toId) => ipcRenderer.invoke("launcher:instance-copy-options", fromId, toId),
   installUpdate: () => ipcRenderer.invoke("launcher:install-update"),
   openSupport: (target) => ipcRenderer.invoke("launcher:open-support", target),
   getReviewStatus: () => ipcRenderer.invoke("launcher:review-status"),

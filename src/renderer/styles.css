@@ -786,7 +786,9 @@ input::placeholder {
   gap: 8px;
 }
 
-.instance-row + .instance-row {
+.instance-row + .instance-row,
+.instance-row + .check-inline,
+.check-inline + .instance-row {
   margin-top: 8px;
 }
 
