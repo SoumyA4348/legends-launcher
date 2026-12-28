@@ -1,4 +1,4 @@
-// Reads the saved instances. Apart from the page, so tests can load it without a window.
+// Reads the saved instances. Kept apart from the page, so tests can load it without a window.
 const CONTENT_TYPES = ["mod", "resourcepack", "shader"];
 
 function normalizeInstance(raw, defaults) {
@@ -8,6 +8,9 @@ function normalizeInstance(raw, defaults) {
     name: String(raw.name || "Instance").slice(0, 32),
     version: String(raw.version || defaults.version),
     launchProfile: raw.launchProfile === "full" ? "full" : "competitive",
+    serverHost: String(raw.serverHost ?? defaults.serverHost ?? ""),
+    serverPort: String(raw.serverPort || defaults.serverPort || 25565),
+    maxMemoryMb: Number(raw.maxMemoryMb) || Number(defaults.maxMemoryMb) || 4096,
     installFpsHud: typeof raw.installFpsHud === "boolean" ? raw.installFpsHud : true,
     playtimeMs: Number.isFinite(raw.playtimeMs) && raw.playtimeMs > 0 ? raw.playtimeMs : 0,
     lastPlayed: Number.isFinite(raw.lastPlayed) ? raw.lastPlayed : 0,
@@ -29,7 +32,20 @@ function normalizeInstance(raw, defaults) {
   };
 }
 
+// `defaults` fills what an instance has no value for. Server and memory were one setting for all
+// instances at first: every instance takes over that value.
+function readInstances(saved, defaults) {
+  const { serverHost, serverPort, maxMemoryMb } = saved;
+  const raw = Array.isArray(saved.instances) ? saved.instances.filter((i) => i && typeof i.id === "string") : [];
+  // Settings saved before instances existed kept version/profile at the top level:
+  // they become the "Default" instance.
+  if (!raw.some((instance) => instance.id === "default")) {
+    raw.unshift({ ...saved, id: "default", name: "Default" });
+  }
+  return raw.map((instance) => normalizeInstance(instance, { ...defaults, serverHost, serverPort, maxMemoryMb }));
+}
+
 // The added mods and packs that go into the next launch.
 const enabledMods = (instance) => instance.extraMods.filter((mod) => mod.enabled);
 
-if (typeof module !== "undefined") module.exports = { normalizeInstance, enabledMods };
+if (typeof module !== "undefined") module.exports = { normalizeInstance, readInstances, enabledMods };

@@ -152,8 +152,6 @@ function isLegacyVersion(version) {
   return Boolean(match) && Number(match[1]) <= 13;
 }
 
-const instanceDefaults = () => ({ version: versionInput.defaultValue });
-
 function skippedItems(instance) {
   const { version, launchProfile, items } = instance.skipped;
   return version === instance.version && launchProfile === instance.launchProfile ? items : [];
@@ -185,21 +183,12 @@ function loadSettings() {
   } catch (_error) {
     // corrupted storage: keep defaults
   }
-  if (saved.serverHost !== undefined) serverHostInput.value = saved.serverHost;
-  if (saved.serverPort) serverPortInput.value = saved.serverPort;
-  if (saved.maxMemoryMb) memoryInput.value = saved.maxMemoryMb;
   if (saved.gameWidth) gameWidthInput.value = saved.gameWidth;
   if (saved.gameHeight) gameHeightInput.value = saved.gameHeight;
   gameFullscreenInput.checked = saved.gameFullscreen === true;
   behaviorInputs.forEach((input) => (input.checked = input.value === (saved.launcherBehavior === "minimize" ? "minimize" : "keep")));
 
-  // Settings saved before instances existed kept version/profile at the top level:
-  // they become the "Default" instance.
-  const raw = Array.isArray(saved.instances) ? saved.instances.filter((i) => i && typeof i.id === "string") : [];
-  if (!raw.some((instance) => instance.id === "default")) {
-    raw.unshift({ ...saved, id: "default", name: "Default" });
-  }
-  instances = raw.map((instance) => normalizeInstance(instance, instanceDefaults()));
+  instances = readInstances(saved, { version: versionInput.defaultValue });
   selectedInstanceId = instances.some((i) => i.id === saved.selectedInstance) ? saved.selectedInstance : "default";
   applyInstance();
 }
@@ -210,6 +199,9 @@ function applyInstance() {
   versionInput.value = instance.version;
   profileInputs.forEach((input) => (input.checked = input.value === instance.launchProfile));
   fpsHudInput.checked = instance.installFpsHud;
+  serverHostInput.value = instance.serverHost;
+  serverPortInput.value = instance.serverPort;
+  memoryInput.value = instance.maxMemoryMb;
   for (const select of [instanceSelect, homeInstanceSelect]) {
     select.replaceChildren(...instances.map((i) => new Option(i.name, i.id, false, i.id === selectedInstanceId)));
   }
@@ -219,6 +211,7 @@ function applyInstance() {
   scene.setSeed(instance.id);
   renderMyMods();
   renderModResults();
+  refreshServerStatus();
 }
 
 const flashSaved = debounce(() => {
@@ -232,10 +225,10 @@ function saveSettings() {
   instance.version = versionInput.value.trim();
   instance.launchProfile = getProfile();
   instance.installFpsHud = fpsHudInput.checked;
+  instance.serverHost = serverHostInput.value.trim();
+  instance.serverPort = serverPortInput.value;
+  instance.maxMemoryMb = Number(memoryInput.value);
   const settings = {
-    serverHost: serverHostInput.value.trim(),
-    serverPort: serverPortInput.value,
-    maxMemoryMb: memoryInput.value,
     gameWidth: gameWidthInput.value,
     gameHeight: gameHeightInput.value,
     gameFullscreen: gameFullscreenInput.checked,
@@ -405,7 +398,9 @@ function createInstance() {
   const base = currentInstance();
   // Random suffix keeps folder names unique even when two instances share a name.
   const id = `${slugify(name)}-${Math.random().toString(36).slice(2, 7)}`;
-  instances.push(normalizeInstance({ id, name, version: base.version, launchProfile: base.launchProfile, installFpsHud: base.installFpsHud }, instanceDefaults()));
+  // Same setup as the current one, without its mods and playtime.
+  const { version, launchProfile, installFpsHud, serverHost, serverPort, maxMemoryMb } = base;
+  instances.push(normalizeInstance({ id, name, version, launchProfile, installFpsHud, serverHost, serverPort, maxMemoryMb }, {}));
   selectedInstanceId = id;
   toggleNewInstanceRow(false);
   applyInstance();
@@ -1397,6 +1392,5 @@ checkInitialAuth();
 loadSystemInfo();
 loadVersions();
 loadAnalyticsSetting();
-refreshServerStatus();
 // News isn't needed for the first frame.
 setTimeout(loadNews, 1200);
