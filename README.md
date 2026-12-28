@@ -12,16 +12,19 @@ A one-click Minecraft: Java Edition launcher for Windows. Sign in with Microsoft
 - **Performance mod profiles** from Modrinth, installed in parallel, with SHA-512 verification of every download:
   - *Competitive*: Fabric API, Sodium, Lithium, FerriteCore, Entity Culling, ImmediatelyFast
   - *Full*: adds Mod Menu, Reese's Sodium Options, Sodium Extra, Fabric Language Kotlin, YACL, Zoomify
-- **Instances**: separate setups (version, profile, mods, worlds, options) that share downloaded game files, so a new instance sets up in seconds. Your original setup becomes the *Default* instance.
-- **Add any Modrinth mod**: search Fabric mods for the instance's version from the Mods tab; required dependencies are installed automatically.
+- **Instances**: separate setups (version, profile, mods, server, memory, worlds, options) that share downloaded game files, so a new instance sets up in seconds. Your original setup becomes the *Default* instance. Rename them any time, and a new one can start with your controls, options and server list.
+- **Move in from the official launcher**: copy your worlds, options and server list into an instance. The originals stay where they are, and a world that is open in Minecraft is left alone.
+- **World backups**: one button copies all worlds of an instance into a dated folder.
+- **Add any Modrinth mod**: search Fabric mods for the instance's version from the Mods tab; required dependencies are installed automatically. Turn a mod or pack off and on without removing it.
 - **Self-repair**: corrupted library/mod jars are detected and re-downloaded; stale mods are cleaned when the version changes. Mods you add to the folder by hand are never removed.
 - **Fast relaunch**: files that already passed their check are only re-checked when they change, mod updates are looked up once a day, and the game starts offline with your installed mods when Modrinth or Fabric can't be reached.
-- **Stop button and crash reports**: stop the game from the launcher; if Minecraft crashes, the launcher comes back and opens the crash report in one click.
+- **Stop button and crash reports**: stop the game from the launcher; if Minecraft crashes, the launcher comes back, names the mod when the crash report points to one, and opens the report in one click.
 - **Game options**: window size, fullscreen, and keep the launcher open or minimized while playing. Your own video settings (render distance, VSync, FPS cap) are never overwritten; performance defaults only fill in settings you haven't set.
 - **Resource packs and shaders** from Modrinth, per instance: packs turn on automatically after install, and adding a shader installs Iris for you. Packs you add by hand are never touched.
 - **News** on the Play screen: the latest Java release notes, Java Edition news from Mojang and launcher updates, cached for a few hours so most launches make no extra requests.
 - **Skin preview**: your Minecraft skin stands in the Play screen's scene with a name tag. It is drawn from Mojang's skin servers with the same clean-up rules as the game, including slim arms and old 64x32 skins.
 - **Living pixel-art scene**: a sunny landscape generated for each instance, like a world seed, with drifting clouds, a sailboat on the bay and a lantern tree. It only animates on the Play page and freezes while you play.
+- **Light and dark theme**, or match Windows. In the dark theme the sun goes down over the scene too.
 - **Multiple accounts**: save up to 10 Microsoft accounts and switch between them in one click.
 - **Playtime** tracked per instance.
 - **Sign-in tokens encrypted** with Windows DPAPI, and only one launcher can run at a time.
@@ -63,6 +66,8 @@ npm run build    # build dist/Legends-Launcher-Setup.exe locally
 | :--- | :--- |
 | `main.js` | Electron main process: window, IPC, Microsoft auth, Discord presence, auto-update |
 | `src/launcher.js` | Launch pipeline: Fabric profile, mods, game files, JVM flags |
+| `src/game-files.js` | Copying worlds and options: import, new instances, backups |
+| `src/crash-cause.js` | Finds the mod a crash report points to |
 | `src/java.js` | Java version detection and Temurin provisioning |
 | `src/server-status.js` | Minecraft Server List Ping client |
 | `src/presence.js` | Discord presence helpers (privacy-safe server labels) |
