@@ -148,6 +148,11 @@ function getMinecraftRoot() {
   return path.join(getUserDataBase(), "PrivateCustomMinecraftLauncher", ".minecraft");
 }
 
+// Where the official launcher keeps the game.
+function getOfficialGameDir() {
+  return path.join(getUserDataBase(), ".minecraft");
+}
+
 function getRuntimesDir() {
   return path.join(getUserDataBase(), "PrivateCustomMinecraftLauncher", "runtimes");
 }
@@ -1403,6 +1408,7 @@ module.exports = {
   getMinecraftRoot,
   getRuntimesDir,
   getInstanceDir,
+  getOfficialGameDir,
   getProfileSlugs,
   searchModrinthMods,
   fetchJson,

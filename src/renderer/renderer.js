@@ -451,6 +451,20 @@ $("deleteInstanceBtn").addEventListener("click", async () => {
   }
 });
 
+// Copying worlds can take a while: the button waits and says so.
+async function runWorldCopy(button, copy) {
+  const label = button.textContent;
+  const instance = currentInstance();
+  button.disabled = true;
+  button.textContent = "Copying…";
+  const result = await copy(instance.id, instance.name).catch(() => null);
+  button.disabled = false;
+  button.textContent = label;
+  if (!result?.cancelled) toast(result?.message || "Could not copy your worlds.", !result?.ok);
+}
+
+$("importBtn").addEventListener("click", (event) => runWorldCopy(event.currentTarget, api.importGame));
+
 // ---------- Mods ----------
 const MAX_EXTRA_MODS = 100;
 const contentTypeInputs = [...document.querySelectorAll('input[name="contentType"]')];

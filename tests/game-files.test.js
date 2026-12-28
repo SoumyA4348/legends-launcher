@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { copyNew, copyOptions } = require("../src/game-files");
+const { copyNew, copyOptions, importGame, listWorlds } = require("../src/game-files");
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), "legends-files-"));
 let count = 0;
@@ -46,4 +46,35 @@ test("a copy that fails leaves nothing behind", async (t) => {
   });
   await assert.rejects(copyNew(path.join(from, "saves", "World"), path.join(to, "saves", "World")), /disk full/);
   assert.deepEqual(fs.readdirSync(path.join(to, "saves")), ["Other"]);
+});
+
+test("import copies worlds, options and servers, and leaves the originals alone", async () => {
+  const from = gameFolder({
+    "saves/Neue Welt/level.dat": "world",
+    "saves/Neue Welt/region/r.0.0.mca": "chunks",
+    "saves/not a world/readme.txt": "hello",
+    "options.txt": "options"
+  });
+  const to = gameFolder();
+  assert.deepEqual(await importGame(from, to), { worlds: ["Neue Welt"], options: ["options.txt"] });
+  assert.equal(read(to, "saves/Neue Welt/region/r.0.0.mca"), "chunks");
+  assert.equal(read(from, "saves/Neue Welt/level.dat"), "world");
+  assert.deepEqual(fs.readdirSync(path.join(to, "saves")), ["Neue Welt"]);
+});
+
+test("import keeps a world that has the same name", async () => {
+  const from = gameFolder({ "saves/World/level.dat": "official", "saves/Second/level.dat": "second" });
+  const to = gameFolder({ "saves/World/level.dat": "mine" });
+  assert.deepEqual((await importGame(from, to)).worlds, ["Second"]);
+  assert.equal(read(to, "saves/World/level.dat"), "mine");
+});
+
+test("a world that is open in Minecraft says so", async (t) => {
+  const from = gameFolder({ "saves/World/level.dat": "world" });
+  const to = gameFolder();
+  t.mock.method(fs.promises, "cp", async () => {
+    throw Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+  });
+  await assert.rejects(importGame(from, to), /"World" is open in Minecraft/);
+  assert.deepEqual(listWorlds(to), []);
 });

@@ -4,8 +4,8 @@ const fs = require("fs");
 const os = require("os");
 const { exec, execFile } = require("child_process");
 // msmc and discord-rpc are required where first used, so they don't delay the window.
-const { launchMinecraft, getInstanceDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
-const { copyOptions } = require("./src/game-files");
+const { launchMinecraft, getInstanceDir, getOfficialGameDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
+const { copyOptions, importGame, listWorlds } = require("./src/game-files");
 const { guardClose } = require("./src/close-guard");
 const { listReleaseVersions } = require("./src/java");
 const { pingServer } = require("./src/server-status");
@@ -1019,6 +1019,52 @@ ipcMain.handle("launcher:mods-search", async (_event, query, version, type) => {
   }
 });
 
+const COPYING_MESSAGE = "Wait for your worlds to finish copying.";
+let copyingWorlds = false;
+
+// Runs one copy of worlds at a time, and never while the game can be writing to them.
+async function copyWorldFiles(instanceId, job) {
+  if (activeLauncher || launchPending) return { ok: false, message: "Close Minecraft before copying worlds." };
+  if (copyingWorlds) return { ok: false, message: COPYING_MESSAGE };
+  copyingWorlds = true;
+  try {
+    return await job(getInstanceDir(instanceId));
+  } catch (error) {
+    return { ok: false, message: error.message };
+  } finally {
+    copyingWorlds = false;
+  }
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+ipcMain.handle("launcher:import-game", (_event, instanceId, name) =>
+  copyWorldFiles(instanceId, async (gameDir) => {
+    const officialDir = getOfficialGameDir();
+    const worlds = listWorlds(officialDir);
+    if (worlds.length === 0 && !fs.existsSync(path.join(officialDir, "options.txt"))) {
+      return { ok: false, message: "No worlds or settings found in the official launcher's folder." };
+    }
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "question",
+      buttons: ["Import", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      title: "Import from the official launcher",
+      message: `Copy ${plural(worlds.length, "world")}, your options and server list into "${String(name || instanceId).slice(0, 60)}"?`,
+      detail: "The originals stay where they are. Worlds and settings this instance already has are kept."
+    });
+    if (response !== 0) return { ok: false, cancelled: true };
+    const copied = await importGame(officialDir, gameDir);
+    const parts = [
+      copied.worlds.length && plural(copied.worlds.length, "world"),
+      copied.options.includes("options.txt") && "your options",
+      copied.options.includes("servers.dat") && "your server list"
+    ].filter(Boolean);
+    return { ok: true, message: parts.length ? `Imported ${parts.join(", ")}.` : "This instance already has everything." };
+  })
+);
+
 ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
   if (!instanceId || instanceId === "default") {
     return { ok: false, message: "The default instance can't be deleted." };
@@ -1029,6 +1075,7 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
       message: launchPending ? "Wait for Minecraft to finish starting." : "Close Minecraft before deleting an instance."
     };
   }
+  if (copyingWorlds) return { ok: false, message: COPYING_MESSAGE };
   let dir;
   try {
     dir = getInstanceDir(instanceId);
@@ -1128,6 +1175,7 @@ ipcMain.handle("launcher:start", async (_event, launchConfig) => {
   if (launchPending) {
     return { ok: false, message: "Minecraft is already starting." };
   }
+  if (copyingWorlds) return { ok: false, message: COPYING_MESSAGE };
   launchPending = true;
   try {
     return await startLaunch(launchConfig);
