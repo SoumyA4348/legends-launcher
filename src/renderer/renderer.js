@@ -152,32 +152,7 @@ function isLegacyVersion(version) {
   return Boolean(match) && Number(match[1]) <= 13;
 }
 
-function normalizeInstance(raw) {
-  const extraMods = Array.isArray(raw.extraMods) ? raw.extraMods : [];
-  return {
-    id: String(raw.id),
-    name: String(raw.name || "Instance").slice(0, 32),
-    version: String(raw.version || versionInput.defaultValue),
-    launchProfile: raw.launchProfile === "full" ? "full" : "competitive",
-    installFpsHud: typeof raw.installFpsHud === "boolean" ? raw.installFpsHud : true,
-    playtimeMs: Number.isFinite(raw.playtimeMs) && raw.playtimeMs > 0 ? raw.playtimeMs : 0,
-    lastPlayed: Number.isFinite(raw.lastPlayed) ? raw.lastPlayed : 0,
-    extraMods: extraMods
-      .filter((mod) => mod && typeof mod.slug === "string")
-      .map((mod) => ({
-        slug: mod.slug,
-        name: String(mod.name || mod.slug),
-        type: CONTENT_INFO[mod.type] ? mod.type : "mod",
-        iconUrl: String(mod.iconUrl || "").startsWith("https://cdn.modrinth.com/") ? mod.iconUrl : ""
-      })),
-    // What the last launch left out, and the version and profile it was launched with.
-    skipped: {
-      version: raw.skipped?.version,
-      launchProfile: raw.skipped?.launchProfile,
-      items: (Array.isArray(raw.skipped?.items) ? raw.skipped.items : []).filter((item) => item && typeof item.slug === "string")
-    }
-  };
-}
+const instanceDefaults = () => ({ version: versionInput.defaultValue });
 
 function skippedItems(instance) {
   const { version, launchProfile, items } = instance.skipped;
@@ -224,7 +199,7 @@ function loadSettings() {
   if (!raw.some((instance) => instance.id === "default")) {
     raw.unshift({ ...saved, id: "default", name: "Default" });
   }
-  instances = raw.map(normalizeInstance);
+  instances = raw.map((instance) => normalizeInstance(instance, instanceDefaults()));
   selectedInstanceId = instances.some((i) => i.id === saved.selectedInstance) ? saved.selectedInstance : "default";
   applyInstance();
 }
@@ -349,8 +324,9 @@ function describeLaunch() {
   const instance = currentInstance();
   const version = versionInput.value.trim() || "?";
   const host = serverHostInput.value.trim();
-  const ownMods = instance.extraMods.filter((mod) => mod.type === "mod").length;
-  const ownPacks = instance.extraMods.length - ownMods;
+  const added = enabledMods(instance);
+  const ownMods = added.filter((mod) => mod.type === "mod").length;
+  const ownPacks = added.length - ownMods;
   const mods = isLegacyVersion(version)
     ? "Without mods"
     : `With ${PROFILE_INFO[getProfile()].label} mods${ownMods ? ` and ${ownMods} of your own` : ""}`;
@@ -429,7 +405,7 @@ function createInstance() {
   const base = currentInstance();
   // Random suffix keeps folder names unique even when two instances share a name.
   const id = `${slugify(name)}-${Math.random().toString(36).slice(2, 7)}`;
-  instances.push(normalizeInstance({ id, name, version: base.version, launchProfile: base.launchProfile, installFpsHud: base.installFpsHud }));
+  instances.push(normalizeInstance({ id, name, version: base.version, launchProfile: base.launchProfile, installFpsHud: base.installFpsHud }, instanceDefaults()));
   selectedInstanceId = id;
   toggleNewInstanceRow(false);
   applyInstance();
@@ -479,7 +455,7 @@ function makeButton(label, onClick, extraClass = "") {
 }
 
 // Builds a mod list row with textContent only: Modrinth data is untrusted.
-function modRow({ name, description, iconUrl, meta }, button) {
+function modRow({ name, description, iconUrl, meta }, ...controls) {
   const row = document.createElement("li");
   row.className = "mod-row";
   const icon = document.createElement("img");
@@ -499,7 +475,7 @@ function modRow({ name, description, iconUrl, meta }, button) {
     line.textContent = text;
     info.append(line);
   }
-  row.append(icon, info, button);
+  row.append(icon, info, ...controls);
   return row;
 }
 
@@ -523,13 +499,33 @@ function renderMyMods() {
   $("findModsTitle").textContent = `Find ${info.title}`;
   $("myModsEmpty").textContent = info.empty;
   const skipped = new Map(skippedItems(instance).map((item) => [item.slug, `Left out: ${skippedReason(instance, item)}`]));
-  const rows = instance.extraMods.filter((mod) => mod.type === contentType).map((mod) =>
-    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: skipped.get(mod.slug) || mod.slug }, makeButton("Remove", () => {
-      instance.extraMods = instance.extraMods.filter((m) => m.slug !== mod.slug);
-      instance.skipped.items = instance.skipped.items.filter((item) => item.slug !== mod.slug);
+  const forgetSkipped = (mod) => {
+    instance.skipped.items = instance.skipped.items.filter((item) => item.slug !== mod.slug);
+  };
+  const rows = instance.extraMods.filter((mod) => mod.type === contentType).map((mod) => {
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "switch";
+    toggle.checked = mod.enabled;
+    toggle.setAttribute("aria-label", `Use ${mod.name}`);
+    toggle.addEventListener("change", () => {
+      mod.enabled = toggle.checked;
+      forgetSkipped(mod);
       onModsChanged();
-    }))
-  );
+      // The list was drawn again: keep the keyboard on the same switch.
+      myModsEl.querySelector(`[data-slug="${CSS.escape(mod.slug)}"] .switch`)?.focus();
+    });
+    const remove = makeButton("Remove", () => {
+      instance.extraMods = instance.extraMods.filter((m) => m.slug !== mod.slug);
+      forgetSkipped(mod);
+      onModsChanged();
+    });
+    const meta = mod.enabled ? skipped.get(mod.slug) || mod.slug : "Turned off";
+    const row = modRow({ name: mod.name, iconUrl: mod.iconUrl, meta }, toggle, remove);
+    row.dataset.slug = mod.slug;
+    row.classList.toggle("off", !mod.enabled);
+    return row;
+  });
   myModsEl.replaceChildren(...rows);
   $("myModsEmpty").hidden = rows.length > 0;
   // Name the instance only once there are several to tell apart.
@@ -1073,7 +1069,7 @@ async function launch() {
       fullscreen: gameFullscreenInput.checked
     },
     launcherBehavior: getLauncherBehavior(),
-    extraMods: currentInstance().extraMods.map(({ slug, name, type }) => ({ slug, name, type }))
+    extraMods: enabledMods(currentInstance()).map(({ slug, name, type }) => ({ slug, name, type }))
   };
 
   let result;
@@ -1298,7 +1294,7 @@ $("copyDiagnostics").addEventListener("click", async () => {
   const text = [
     `Legends Launcher v${systemInfo?.appVersion || "?"}`,
     `OS: ${systemInfo?.osVersion || "?"}, ${formatMemory(systemInfo?.totalMemoryMb || 0)} RAM, ${formatMemory(Number(memoryInput.value))} for Minecraft`,
-    `Minecraft ${versionInput.value.trim() || "?"}, ${PROFILE_INFO[getProfile()].label} profile, ${instance.extraMods.length} added mods/packs`,
+    `Minecraft ${versionInput.value.trim() || "?"}, ${PROFILE_INFO[getProfile()].label} profile, ${enabledMods(instance).length} of ${instance.extraMods.length} added mods/packs on`,
     `Instances: ${instances.length}, signed in: ${currentAuth ? "yes" : "no"}`,
     `Status: ${statusEl.textContent}`
   ].join("\n");

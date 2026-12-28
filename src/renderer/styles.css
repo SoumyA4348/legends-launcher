@@ -972,6 +972,12 @@ input[type="range"] {
   visibility: hidden;
 }
 
+/* A mod that is turned off stays in the list, dimmed. */
+.mod-row.off .mod-icon,
+.mod-row.off .mod-name {
+  opacity: 0.45;
+}
+
 .mod-info {
   flex: 1;
   min-width: 0;
