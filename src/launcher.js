@@ -424,7 +424,7 @@ function readJson(file) {
   }
 }
 
-function forcePerformanceVideoSettings(minecraftRoot, hooks) {
+function forcePerformanceVideoSettings(minecraftRoot, hooks, version) {
   const optionsPath = path.join(minecraftRoot, "options.txt");
   const requiredSettings = {
     enableVsync: "false",
@@ -461,6 +461,13 @@ function forcePerformanceVideoSettings(minecraftRoot, hooks) {
       parsed[key] = value;
       changed = true;
     }
+  }
+
+  // Newer versions go up to 32, and 1.7 crashes with that as soon as a world opens.
+  if (/^1\.7\./.test(version) && Number(parsed.renderDistance) > 16) {
+    parsed.renderDistance = "16";
+    changed = true;
+    hooks.onStatus("Render distance lowered to 16 chunks, the most Minecraft 1.7 can draw.");
   }
 
   if (!changed && fs.existsSync(optionsPath)) {
@@ -1307,7 +1314,7 @@ async function launchMinecraft(config, hooks) {
   }
   hooks.onSkipped?.(skipped);
 
-  forcePerformanceVideoSettings(gameDir, hooks);
+  forcePerformanceVideoSettings(gameDir, hooks, version);
 
   const options = {
     // 1.7 and 1.8 ask for the account's properties as text. The sign-in gives an object, which never

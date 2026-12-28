@@ -95,6 +95,22 @@ test("forcePerformanceVideoSettings fills missing keys and keeps the player's ch
   assert.match(hooks.messages.at(-1), /already applied/);
 });
 
+test("forcePerformanceVideoSettings keeps 1.7 at the 16 chunks it can draw", (t) => {
+  const dir = makeTempDir(t);
+  const optionsPath = path.join(dir, "options.txt");
+  const distance = (chosen, version) => {
+    fs.writeFileSync(optionsPath, `fov:0.5\nrenderDistance:${chosen}\n`);
+    launcher.forcePerformanceVideoSettings(dir, silentHooks(), version);
+    const text = fs.readFileSync(optionsPath, "utf8");
+    assert.match(text, /^fov:0\.5$/m);
+    return /^renderDistance:(.*)$/m.exec(text)[1];
+  };
+  assert.equal(distance(32, "1.7.10"), "16");
+  assert.equal(distance(17, "1.7.2"), "16");
+  assert.equal(distance(8, "1.7.10"), "8", "a lower choice stays");
+  for (const version of ["1.6.4", "1.8.9", "1.17", "1.21", "26.4.1"]) assert.equal(distance(32, version), "32", version);
+});
+
 test("readManagedModsState handles missing, legacy-array and corrupt files", (t) => {
   const dir = makeTempDir(t);
   const statePath = path.join(dir, ".launcher-managed-mods.json");
