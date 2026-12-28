@@ -115,10 +115,15 @@ test.after(() => {
   server.close();
 });
 
+function emptyFolder(t) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "legends-first-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
 // A player's folder: play() presses Play and says what came of it.
 function player(t) {
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), "legends-first-"));
-  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  const data = emptyFolder(t);
   const root = path.join(data, "PrivateCustomMinecraftLauncher", ".minecraft");
   const at = (...parts) => path.join(root, ...parts);
   const play = async (answer = null, version = "1.6.4") => {
@@ -248,6 +253,40 @@ test("a connection lost among the sounds says so at once, and the next start get
   assertPlays(second);
   assert.equal(second.requests.length, 31);
   assert.ok(second.progress.every(({ current, total }) => current <= total), "counts from the start again");
+});
+
+test("a download that was cut is done with its file before the next try", async (t) => {
+  const folder = emptyFolder(t);
+  const { write } = fs;
+  const tries = [];
+  let written = 0;
+  let loseConnection;
+  t.mock.method(fs, "write", (...args) => {
+    loseConnection(); // while the slow disk is still writing the first piece
+    wait(() => {
+      written += 1;
+      write(...args);
+    }, 100);
+  });
+  mojang.answer = (_url, res, body) => {
+    tries.push(written);
+    loseConnection = () => res.socket?.destroy();
+    res.writeHead(200, { "Content-Length": body.length }).write(half(body));
+    return true;
+  };
+  await assert.rejects(launcher.downloadFile(LIBRARY_URL, path.join(folder, "mod.jar"), { retries: 1 }), { message: CANT_REACH });
+  assert.deepEqual(tries, [0, 1], "pieces written when each try starts");
+  assert.deepEqual(fs.readdirSync(folder), []);
+});
+
+// The launcher's Node can't reopen a file that was removed before it was closed. Java comes from GitHub, which redirects.
+test("a redirected download opens its file only once", async (t) => {
+  const file = path.join(emptyFolder(t), "java.zip");
+  const opened = t.mock.method(fs, "createWriteStream").mock;
+  mojang.answer = (url, res) => url.includes("github.com") && Boolean(res.writeHead(302, { Location: LIBRARY_URL }).end());
+  await launcher.downloadFile("https://github.com/java.zip", file, { retries: 0 });
+  assert.deepEqual(fs.readFileSync(file), LIBRARY);
+  assert.equal(opened.callCount(), 1);
 });
 
 test("sounds Mojang doesn't have don't stop the game, and 16 downloads run at once", async (t) => {

@@ -326,22 +326,27 @@ function requestFile(url, destinationPath, options = {}) {
     }
 
     const tempPath = `${destinationPath}.tmp`;
-    const file = fs.createWriteStream(tempPath);
+    let file = null; // opened when the download itself begins: after a redirect the same name is needed again
 
-    const cleanup = () => {
-      try {
-        file.close();
-      } catch (_e) {}
-      try {
-        if (fs.existsSync(tempPath)) {
+    // Over only once the file is closed. Windows doesn't let the next try open it before that.
+    let failed = false;
+    const fail = (error) => {
+      if (failed) return; // the first problem is the one to tell
+      failed = true;
+      request.destroy();
+      const remove = () => {
+        try {
           fs.rmSync(tempPath, { force: true });
-        }
-      } catch (_e) {}
+        } catch (_e) {}
+        reject(error);
+      };
+      if (!file) reject(error);
+      else if (file.destroy().closed) remove();
+      else file.once("close", remove);
     };
 
     const request = https.get(url, { signal }, (response) => {
       if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        cleanup();
         response.resume();
         const redirectUrl = new URL(response.headers.location, url).toString();
         requestFile(redirectUrl, destinationPath, { ...options, maxRedirects: maxRedirects - 1 })
@@ -351,7 +356,6 @@ function requestFile(url, destinationPath, options = {}) {
       }
 
       if (response.statusCode && response.statusCode >= 400) {
-        cleanup();
         response.resume();
         const error = new Error(`Download failed (${response.statusCode}) for ${url}`);
         error.statusCode = response.statusCode;
@@ -359,11 +363,13 @@ function requestFile(url, destinationPath, options = {}) {
         return;
       }
 
-      // A connection cut mid-body never reaches "finish"; without this the launch hangs.
-      response.on("error", (error) => {
-        cleanup();
-        reject(connectionError(url, error));
+      file = fs.createWriteStream(tempPath);
+      file.on("error", (error) => {
+        fail(error.code === "ENOSPC" ? new Error("Your disk is full. Free up some space and try again.") : error);
       });
+
+      // A connection cut mid-body never reaches "finish"; without this the launch hangs.
+      response.on("error", (error) => fail(connectionError(url, error)));
 
       const hash = sha1 ? crypto.createHash("sha1") : null;
       if (hash) response.on("data", (chunk) => hash.update(chunk));
@@ -379,21 +385,18 @@ function requestFile(url, destinationPath, options = {}) {
       file.on("finish", () => {
         file.close((err) => {
           if (err) {
-            cleanup();
-            reject(err);
+            fail(err);
             return;
           }
           if (hash ? hash.digest("hex") !== sha1 : isDamaged?.(tempPath)) {
-            cleanup();
-            reject(connectionError(url, new Error("damaged file")));
+            fail(connectionError(url, new Error("damaged file")));
             return;
           }
           try {
             fs.renameSync(tempPath, destinationPath);
             resolve();
           } catch (renameErr) {
-            cleanup();
-            reject(renameErr);
+            fail(renameErr);
           }
         });
       });
@@ -403,15 +406,7 @@ function requestFile(url, destinationPath, options = {}) {
       request.destroy(new Error("timed out"));
     });
 
-    request.on("error", (error) => {
-      cleanup();
-      reject(connectionError(url, error));
-    });
-
-    file.on("error", (error) => {
-      cleanup();
-      reject(error.code === "ENOSPC" ? new Error("Your disk is full. Free up some space and try again.") : error);
-    });
+    request.on("error", (error) => fail(connectionError(url, error)));
   });
 }
 
