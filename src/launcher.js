@@ -270,8 +270,15 @@ function downloadFile(url, destinationPath, { retries = 2, ...options } = {}) {
   return withRetry(() => chaosRequestFile(url, destinationPath, options), { attempts: retries + 1 });
 }
 
+// What the player reads when a server can't be reached or its answer is no good.
+function connectionError(url, error, reason = error.code || error.message) {
+  const message = `Can't reach ${new URL(url).hostname} (${reason}). Check your internet connection.`;
+  return Object.assign(new Error(message, { cause: error }), { code: error.code });
+}
+
 function requestJson(url, timeoutMs) {
   return new Promise((resolve, reject) => {
+    const fail = (error, reason) => reject(connectionError(url, error, reason));
     // Modrinth asks API clients to identify themselves.
     const req = https.get(url, { headers: { "User-Agent": "SoumyA4348/legends-launcher" } }, (response) => {
       if (response.statusCode && response.statusCode >= 400) {
@@ -283,7 +290,7 @@ function requestJson(url, timeoutMs) {
       }
 
       // A connection cut mid-answer never reaches "end"; without this the launch hangs.
-      response.on("error", reject);
+      response.on("error", fail);
 
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
@@ -291,16 +298,16 @@ function requestJson(url, timeoutMs) {
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
         } catch (error) {
-          reject(error);
+          fail(error, "unexpected answer"); // e.g. the login page of a public Wi-Fi
         }
       });
     });
 
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`Request timed out after ${timeoutMs}ms for ${url}`));
+      req.destroy(new Error("timed out"));
     });
 
-    req.on("error", reject);
+    req.on("error", fail);
   });
 }
 
@@ -348,7 +355,7 @@ function requestFile(url, destinationPath, { maxRedirects = 5, onProgress = null
       // A connection cut mid-body never reaches "finish"; without this the launch hangs.
       response.on("error", (error) => {
         cleanup();
-        reject(error);
+        reject(connectionError(url, error));
       });
 
       if (onProgress) {
@@ -379,17 +386,17 @@ function requestFile(url, destinationPath, { maxRedirects = 5, onProgress = null
     });
 
     request.setTimeout(timeoutMs, () => {
-      request.destroy(new Error(`Download stalled for ${timeoutMs}ms: ${url}`));
+      request.destroy(new Error("timed out"));
     });
 
     request.on("error", (error) => {
       cleanup();
-      reject(error);
+      reject(connectionError(url, error));
     });
 
     file.on("error", (error) => {
       cleanup();
-      reject(error);
+      reject(error.code === "ENOSPC" ? new Error("Your disk is full. Free up some space and try again.") : error);
     });
   });
 }
@@ -740,7 +747,7 @@ async function resolveMod(mod, { version, loaders, hooks }) {
   }
 
   if ((!Array.isArray(modVersions) || modVersions.length === 0) && unreachable) {
-    throw new Error(`Could not reach Modrinth for ${mod.name}: ${unreachable.message}`);
+    throw new Error(`Couldn't download ${mod.name}. ${unreachable.message}`);
   }
   if (!Array.isArray(modVersions) || modVersions.length === 0) {
     hooks.onStatus(`Skipped ${mod.name}: no Fabric build for ${version}.`);

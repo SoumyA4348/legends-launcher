@@ -22,7 +22,7 @@ test("sanitizeProps keeps only short primitives with plain keys", () => {
 });
 
 test("errorCategory never returns the raw message", () => {
-  assert.equal(analytics.errorCategory("Could not reach Modrinth for Sodium: ENOTFOUND"), "network");
+  assert.equal(analytics.errorCategory("Can't reach api.modrinth.com (ENOTFOUND). Check your internet connection."), "network");
   assert.equal(analytics.errorCategory("Java 21 download failed verification"), "java");
   assert.equal(analytics.errorCategory("C:\Users\steve\something odd"), "other");
 });
