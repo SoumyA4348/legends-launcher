@@ -23,7 +23,7 @@ function readModTable(report) {
     }
     const [, indent, id, label] = match;
     if (indent.length === 2 || !outer) {
-      outer = { id, name: label.trim().replace(/\s*\S+$/, "").slice(0, 60) || id };
+      outer = { id, name: label.slice(0, 200).trim().replace(/\s*\S+$/, "").slice(0, 60) || id };
     }
     mods.set(clean(id), outer);
   }
