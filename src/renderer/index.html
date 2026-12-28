@@ -160,13 +160,16 @@
             <div class="instance-row">
               <select id="instanceSelect" class="input" aria-label="Instance"></select>
               <button class="btn" id="newInstanceBtn">New</button>
-              <button class="btn" id="openFolderBtn">Open folder</button>
+              <button class="btn" id="renameInstanceBtn">Rename</button>
               <button class="btn danger" id="deleteInstanceBtn">Delete</button>
             </div>
             <div class="instance-row" id="newInstanceRow" hidden>
               <input id="newInstanceName" type="text" maxlength="32" placeholder="Name, e.g. Survival 1.21" spellcheck="false" />
               <button class="btn primary" id="createInstanceBtn">Create</button>
               <button class="btn" id="cancelInstanceBtn">Cancel</button>
+            </div>
+            <div class="instance-row">
+              <button class="btn" id="openFolderBtn">Open folder</button>
             </div>
             <div class="field-hint">Each instance has its own mods, worlds, options, server and memory. Game files are shared, so a new one sets up fast.</div>
           </div>

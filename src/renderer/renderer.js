@@ -372,29 +372,42 @@ for (const select of [instanceSelect, homeInstanceSelect]) {
   select.addEventListener("change", () => {
     saveSettings();
     selectedInstanceId = select.value;
+    toggleNewInstanceRow(false);
     applyInstance();
     onSettingsChanged();
   });
 }
 
-function toggleNewInstanceRow(show) {
+// One name field serves both New and Rename.
+let renamingInstance = null;
+
+function toggleNewInstanceRow(show, instanceToRename = null) {
+  renamingInstance = instanceToRename;
   newInstanceRow.hidden = !show;
-  newInstanceName.value = "";
+  newInstanceName.value = renamingInstance?.name || "";
   newInstanceName.classList.remove("invalid");
-  if (show) newInstanceName.focus();
+  $("createInstanceBtn").textContent = renamingInstance ? "Rename" : "Create";
+  if (show) newInstanceName.select();
 }
 
 function slugify(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "instance";
 }
 
-function createInstance() {
+function submitInstanceName() {
   const name = newInstanceName.value.trim();
   if (!name) {
     newInstanceName.classList.add("invalid");
     return;
   }
   saveSettings();
+  if (renamingInstance) {
+    renamingInstance.name = name; // the folder keeps its name, so worlds stay where they are
+    toggleNewInstanceRow(false);
+    applyInstance();
+    onSettingsChanged();
+    return;
+  }
   const base = currentInstance();
   // Random suffix keeps folder names unique even when two instances share a name.
   const id = `${slugify(name)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -410,10 +423,11 @@ function createInstance() {
 }
 
 $("newInstanceBtn").addEventListener("click", () => toggleNewInstanceRow(true));
+$("renameInstanceBtn").addEventListener("click", () => toggleNewInstanceRow(true, currentInstance()));
 $("cancelInstanceBtn").addEventListener("click", () => toggleNewInstanceRow(false));
-$("createInstanceBtn").addEventListener("click", createInstance);
+$("createInstanceBtn").addEventListener("click", submitInstanceName);
 newInstanceName.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.isComposing) createInstance();
+  if (event.key === "Enter" && !event.isComposing) submitInstanceName();
   if (event.key === "Escape") toggleNewInstanceRow(false);
 });
 
@@ -424,6 +438,7 @@ $("deleteInstanceBtn").addEventListener("click", async () => {
   if (result?.ok) {
     instances = instances.filter((i) => i.id !== instance.id);
     selectedInstanceId = "default";
+    toggleNewInstanceRow(false);
     applyInstance();
     onSettingsChanged();
     toast(`Deleted "${instance.name}".`);
