@@ -10,6 +10,7 @@ function subscribe(channel, callback) {
 contextBridge.exposeInMainWorld("launcherApi", {
   start: (config) => ipcRenderer.invoke("launcher:start", config),
   stop: () => ipcRenderer.invoke("launcher:stop"),
+  setTheme: (dark) => ipcRenderer.invoke("launcher:theme", dark),
   openCrashReport: () => ipcRenderer.invoke("launcher:open-crash-report"),
   getAuth: () => ipcRenderer.invoke("launcher:auth-get"),
   login: () => ipcRenderer.invoke("launcher:auth-login"),
@@ -25,6 +26,9 @@ contextBridge.exposeInMainWorld("launcherApi", {
   openGameFolder: (instanceId) => ipcRenderer.invoke("launcher:open-game-folder", instanceId),
   searchMods: (query, version, type) => ipcRenderer.invoke("launcher:mods-search", query, version, type),
   deleteInstance: (instanceId, name) => ipcRenderer.invoke("launcher:instance-delete", instanceId, name),
+  copyOptions: (fromId, toId) => ipcRenderer.invoke("launcher:instance-copy-options", fromId, toId),
+  importGame: (instanceId, name) => ipcRenderer.invoke("launcher:import-game", instanceId, name),
+  backUpWorlds: (instanceId) => ipcRenderer.invoke("launcher:backup-worlds", instanceId),
   installUpdate: () => ipcRenderer.invoke("launcher:install-update"),
   openSupport: (target) => ipcRenderer.invoke("launcher:open-support", target),
   getReviewStatus: () => ipcRenderer.invoke("launcher:review-status"),

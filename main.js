@@ -4,7 +4,8 @@ const fs = require("fs");
 const os = require("os");
 const { exec, execFile } = require("child_process");
 // msmc and discord-rpc are required where first used, so they don't delay the window.
-const { launchMinecraft, getInstanceDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
+const { launchMinecraft, getInstanceDir, getOfficialGameDir, getProfileSlugs, searchModrinthMods, fetchJson } = require("./src/launcher");
+const { backUpWorlds, copyOptions, importGame, listWorlds } = require("./src/game-files");
 const { guardClose } = require("./src/close-guard");
 const { listReleaseVersions } = require("./src/java");
 const { pingServer } = require("./src/server-status");
@@ -16,6 +17,7 @@ const { buildNewsItems } = require("./src/news");
 const { redactSecrets } = require("./src/redact");
 const review = require("./src/review");
 const { wireAutoUpdates } = require("./src/updater");
+const { describeCrash } = require("./src/crash-cause");
 
 // Public Aptabase app key (it ships inside the app either way); the env var overrides it.
 const APTABASE_APP_KEY = process.env.APTABASE_APP_KEY ?? "A-US-1329639096";
@@ -381,6 +383,19 @@ async function askToCloseBoth() {
   return response === 1;
 }
 
+// Same colours as --paper and --text in styles.css.
+const WINDOW_COLORS = {
+  light: { color: "#faf8f4", symbolColor: "#262323" },
+  dark: { color: "#1d1a19", symbolColor: "#f4eee6" }
+};
+
+ipcMain.handle("launcher:theme", (_event, dark) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const colors = WINDOW_COLORS[dark === true ? "dark" : "light"];
+  mainWindow.setBackgroundColor(colors.color);
+  mainWindow.setTitleBarOverlay({ ...colors, height: 48 });
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1080,
@@ -391,13 +406,9 @@ function createWindow() {
     // Paint the app color immediately and only show once the first frame is ready,
     // so there is no white flash on startup.
     show: false,
-    backgroundColor: "#faf8f4",
+    backgroundColor: WINDOW_COLORS.light.color,
     titleBarStyle: "hidden",
-    titleBarOverlay: {
-      color: "#faf8f4",
-      symbolColor: "#262323",
-      height: 48
-    },
+    titleBarOverlay: { ...WINDOW_COLORS.light, height: 48 },
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -1018,6 +1029,60 @@ ipcMain.handle("launcher:mods-search", async (_event, query, version, type) => {
   }
 });
 
+const COPYING_MESSAGE = "Wait for your worlds to finish copying.";
+let copyingWorlds = false;
+
+// Runs one copy of worlds at a time, and never while the game can be writing to them.
+async function copyWorldFiles(instanceId, job) {
+  if (activeLauncher || launchPending) return { ok: false, message: "Close Minecraft before copying worlds." };
+  if (copyingWorlds) return { ok: false, message: COPYING_MESSAGE };
+  copyingWorlds = true;
+  try {
+    return await job(getInstanceDir(instanceId));
+  } catch (error) {
+    return { ok: false, message: error.message };
+  } finally {
+    copyingWorlds = false;
+  }
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+ipcMain.handle("launcher:import-game", (_event, instanceId, name) =>
+  copyWorldFiles(instanceId, async (gameDir) => {
+    const officialDir = getOfficialGameDir();
+    const worlds = listWorlds(officialDir);
+    if (worlds.length === 0 && !fs.existsSync(path.join(officialDir, "options.txt"))) {
+      return { ok: false, message: "No worlds or settings found in the official launcher's folder." };
+    }
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "question",
+      buttons: ["Import", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      title: "Import from the official launcher",
+      message: `Copy ${plural(worlds.length, "world")}, your options and server list into "${String(name || instanceId).slice(0, 60)}"?`,
+      detail: "The originals stay where they are. Worlds and settings this instance already has are kept."
+    });
+    if (response !== 0) return { ok: false, cancelled: true };
+    const copied = await importGame(officialDir, gameDir);
+    const parts = [
+      copied.worlds.length && plural(copied.worlds.length, "world"),
+      copied.options.includes("options.txt") && "your options",
+      copied.options.includes("servers.dat") && "your server list"
+    ].filter(Boolean);
+    return { ok: true, message: parts.length ? `Imported ${parts.join(", ")}.` : "This instance already has everything." };
+  })
+);
+
+ipcMain.handle("launcher:backup-worlds", (_event, instanceId) =>
+  copyWorldFiles(instanceId, async (gameDir) => {
+    const { worlds, dir } = await backUpWorlds(gameDir);
+    if (!dir) return { ok: false, message: "This instance has no worlds yet." };
+    return { ok: true, message: `Backed up ${plural(worlds.length, "world")} to "backups" in the instance's folder.` };
+  })
+);
+
 ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
   if (!instanceId || instanceId === "default") {
     return { ok: false, message: "The default instance can't be deleted." };
@@ -1028,6 +1093,7 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
       message: launchPending ? "Wait for Minecraft to finish starting." : "Close Minecraft before deleting an instance."
     };
   }
+  if (copyingWorlds) return { ok: false, message: COPYING_MESSAGE };
   let dir;
   try {
     dir = getInstanceDir(instanceId);
@@ -1041,7 +1107,7 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
     cancelId: 1,
     title: "Delete instance",
     message: `Delete "${String(name || instanceId).slice(0, 60)}"?`,
-    detail: "Its worlds, mods, screenshots and settings move to the Recycle Bin, so you can still get your worlds back from there."
+    detail: "Its worlds, backups, mods, screenshots and settings move to the Recycle Bin, so you can still get your worlds back from there."
   });
   if (response !== 0) {
     return { ok: false, cancelled: true };
@@ -1068,8 +1134,24 @@ ipcMain.handle("launcher:instance-delete", async (_event, instanceId, name) => {
   return { ok: true };
 });
 
+ipcMain.handle("launcher:instance-copy-options", async (_event, fromId, toId) => {
+  try {
+    return { ok: true, copied: await copyOptions(getInstanceDir(fromId), getInstanceDir(toId)) };
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+});
+
 // Only the report found by the last crash can be opened: the renderer never supplies a path.
 let lastCrashReport = null;
+
+function readCrashReport(file) {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
 let stopRequested = false;
 
 ipcMain.handle("launcher:open-crash-report", async () => {
@@ -1119,6 +1201,7 @@ ipcMain.handle("launcher:start", async (_event, launchConfig) => {
   if (launchPending) {
     return { ok: false, message: "Minecraft is already starting." };
   }
+  if (copyingWorlds) return { ok: false, message: COPYING_MESSAGE };
   launchPending = true;
   try {
     return await startLaunch(launchConfig);
@@ -1330,7 +1413,7 @@ async function startLaunch(launchConfig) {
           lastCrashReport = crashReport;
           sendToRenderer("launcher:phase", {
             phase: "error",
-            message: "Minecraft crashed. Open the crash report to see why.",
+            message: describeCrash(readCrashReport(crashReport), extras),
             crashReport: true
           });
         }

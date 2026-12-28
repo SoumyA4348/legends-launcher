@@ -152,33 +152,6 @@ function isLegacyVersion(version) {
   return Boolean(match) && Number(match[1]) <= 13;
 }
 
-function normalizeInstance(raw) {
-  const extraMods = Array.isArray(raw.extraMods) ? raw.extraMods : [];
-  return {
-    id: String(raw.id),
-    name: String(raw.name || "Instance").slice(0, 32),
-    version: String(raw.version || versionInput.defaultValue),
-    launchProfile: raw.launchProfile === "full" ? "full" : "competitive",
-    installFpsHud: typeof raw.installFpsHud === "boolean" ? raw.installFpsHud : true,
-    playtimeMs: Number.isFinite(raw.playtimeMs) && raw.playtimeMs > 0 ? raw.playtimeMs : 0,
-    lastPlayed: Number.isFinite(raw.lastPlayed) ? raw.lastPlayed : 0,
-    extraMods: extraMods
-      .filter((mod) => mod && typeof mod.slug === "string")
-      .map((mod) => ({
-        slug: mod.slug,
-        name: String(mod.name || mod.slug),
-        type: CONTENT_INFO[mod.type] ? mod.type : "mod",
-        iconUrl: String(mod.iconUrl || "").startsWith("https://cdn.modrinth.com/") ? mod.iconUrl : ""
-      })),
-    // What the last launch left out, and the version and profile it was launched with.
-    skipped: {
-      version: raw.skipped?.version,
-      launchProfile: raw.skipped?.launchProfile,
-      items: (Array.isArray(raw.skipped?.items) ? raw.skipped.items : []).filter((item) => item && typeof item.slug === "string")
-    }
-  };
-}
-
 function skippedItems(instance) {
   const { version, launchProfile, items } = instance.skipped;
   return version === instance.version && launchProfile === instance.launchProfile ? items : [];
@@ -201,6 +174,28 @@ function currentInstance() {
   return instances.find((instance) => instance.id === selectedInstanceId) || instances[0];
 }
 
+// ---------- Theme ----------
+const THEMES = ["light", "dark", "system"];
+const themeInputs = [...document.querySelectorAll('input[name="theme"]')];
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+
+const getTheme = () => themeInputs.find((input) => input.checked)?.value || "light";
+
+function applyTheme() {
+  const dark = getTheme() === "dark" || (getTheme() === "system" && systemDark.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  scene.setNight(dark);
+  api.setTheme(dark); // the window buttons are drawn by Windows, outside the page
+}
+
+systemDark.addEventListener("change", applyTheme);
+themeInputs.forEach((input) =>
+  input.addEventListener("change", () => {
+    applyTheme();
+    saveSettings();
+  })
+);
+
 function loadSettings() {
   let saved = {};
   try {
@@ -210,21 +205,15 @@ function loadSettings() {
   } catch (_error) {
     // corrupted storage: keep defaults
   }
-  if (saved.serverHost !== undefined) serverHostInput.value = saved.serverHost;
-  if (saved.serverPort) serverPortInput.value = saved.serverPort;
-  if (saved.maxMemoryMb) memoryInput.value = saved.maxMemoryMb;
   if (saved.gameWidth) gameWidthInput.value = saved.gameWidth;
   if (saved.gameHeight) gameHeightInput.value = saved.gameHeight;
   gameFullscreenInput.checked = saved.gameFullscreen === true;
   behaviorInputs.forEach((input) => (input.checked = input.value === (saved.launcherBehavior === "minimize" ? "minimize" : "keep")));
 
-  // Settings saved before instances existed kept version/profile at the top level:
-  // they become the "Default" instance.
-  const raw = Array.isArray(saved.instances) ? saved.instances.filter((i) => i && typeof i.id === "string") : [];
-  if (!raw.some((instance) => instance.id === "default")) {
-    raw.unshift({ ...saved, id: "default", name: "Default" });
-  }
-  instances = raw.map(normalizeInstance);
+  themeInputs.forEach((input) => (input.checked = input.value === (THEMES.includes(saved.theme) ? saved.theme : "light")));
+  applyTheme();
+
+  instances = readInstances(saved, { version: versionInput.defaultValue });
   selectedInstanceId = instances.some((i) => i.id === saved.selectedInstance) ? saved.selectedInstance : "default";
   applyInstance();
 }
@@ -235,6 +224,9 @@ function applyInstance() {
   versionInput.value = instance.version;
   profileInputs.forEach((input) => (input.checked = input.value === instance.launchProfile));
   fpsHudInput.checked = instance.installFpsHud;
+  serverHostInput.value = instance.serverHost;
+  serverPortInput.value = instance.serverPort;
+  memoryInput.value = instance.maxMemoryMb;
   for (const select of [instanceSelect, homeInstanceSelect]) {
     select.replaceChildren(...instances.map((i) => new Option(i.name, i.id, false, i.id === selectedInstanceId)));
   }
@@ -244,6 +236,7 @@ function applyInstance() {
   scene.setSeed(instance.id);
   renderMyMods();
   renderModResults();
+  refreshServerStatus();
 }
 
 const flashSaved = debounce(() => {
@@ -257,14 +250,15 @@ function saveSettings() {
   instance.version = versionInput.value.trim();
   instance.launchProfile = getProfile();
   instance.installFpsHud = fpsHudInput.checked;
+  instance.serverHost = serverHostInput.value.trim();
+  instance.serverPort = serverPortInput.value;
+  instance.maxMemoryMb = Number(memoryInput.value);
   const settings = {
-    serverHost: serverHostInput.value.trim(),
-    serverPort: serverPortInput.value,
-    maxMemoryMb: memoryInput.value,
     gameWidth: gameWidthInput.value,
     gameHeight: gameHeightInput.value,
     gameFullscreen: gameFullscreenInput.checked,
     launcherBehavior: getLauncherBehavior(),
+    theme: getTheme(),
     selectedInstance: selectedInstanceId,
     instances
   };
@@ -349,8 +343,9 @@ function describeLaunch() {
   const instance = currentInstance();
   const version = versionInput.value.trim() || "?";
   const host = serverHostInput.value.trim();
-  const ownMods = instance.extraMods.filter((mod) => mod.type === "mod").length;
-  const ownPacks = instance.extraMods.length - ownMods;
+  const added = enabledMods(instance);
+  const ownMods = added.filter((mod) => mod.type === "mod").length;
+  const ownPacks = added.length - ownMods;
   const mods = isLegacyVersion(version)
     ? "Without mods"
     : `With ${PROFILE_INFO[getProfile()].label} mods${ownMods ? ` and ${ownMods} of your own` : ""}`;
@@ -403,46 +398,66 @@ for (const select of [instanceSelect, homeInstanceSelect]) {
   select.addEventListener("change", () => {
     saveSettings();
     selectedInstanceId = select.value;
+    toggleNewInstanceRow(false);
     applyInstance();
     onSettingsChanged();
   });
 }
 
-function toggleNewInstanceRow(show) {
+// One name field serves both New and Rename.
+let renamingInstance = null;
+
+function toggleNewInstanceRow(show, instanceToRename = null) {
+  renamingInstance = instanceToRename;
   newInstanceRow.hidden = !show;
-  newInstanceName.value = "";
+  newInstanceName.value = renamingInstance?.name || "";
   newInstanceName.classList.remove("invalid");
-  if (show) newInstanceName.focus();
+  $("copyOptionsRow").hidden = !show || Boolean(renamingInstance);
+  $("copyOptionsText").textContent = `Copy controls, options and server list from "${currentInstance().name}"`;
+  $("createInstanceBtn").textContent = renamingInstance ? "Rename" : "Create";
+  if (show) newInstanceName.select();
 }
 
 function slugify(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "instance";
 }
 
-function createInstance() {
+async function submitInstanceName() {
   const name = newInstanceName.value.trim();
   if (!name) {
     newInstanceName.classList.add("invalid");
     return;
   }
   saveSettings();
+  if (renamingInstance) {
+    renamingInstance.name = name; // the folder keeps its name, so worlds stay where they are
+    toggleNewInstanceRow(false);
+    applyInstance();
+    onSettingsChanged();
+    return;
+  }
   const base = currentInstance();
   // Random suffix keeps folder names unique even when two instances share a name.
   const id = `${slugify(name)}-${Math.random().toString(36).slice(2, 7)}`;
-  instances.push(normalizeInstance({ id, name, version: base.version, launchProfile: base.launchProfile, installFpsHud: base.installFpsHud }));
+  // Same setup as the current one, without its mods and playtime.
+  const { version, launchProfile, installFpsHud, serverHost, serverPort, maxMemoryMb } = base;
+  instances.push(normalizeInstance({ id, name, version, launchProfile, installFpsHud, serverHost, serverPort, maxMemoryMb }, {}));
   selectedInstanceId = id;
   toggleNewInstanceRow(false);
   applyInstance();
   onSettingsChanged();
-  toast(`Created instance "${name}".`);
+  const result = $("copyOptions").checked ? await api.copyOptions(base.id, id).catch(() => null) : { ok: true };
+  if (result?.ok) toast(`Created instance "${name}".`);
+  else toast(`Created instance "${name}", but its options could not be copied.`, true);
   api.track("instance_created", { instances: instances.length }).catch(() => {});
 }
 
 $("newInstanceBtn").addEventListener("click", () => toggleNewInstanceRow(true));
+$("renameInstanceBtn").addEventListener("click", () => toggleNewInstanceRow(true, currentInstance()));
 $("cancelInstanceBtn").addEventListener("click", () => toggleNewInstanceRow(false));
-$("createInstanceBtn").addEventListener("click", createInstance);
+$("createInstanceBtn").addEventListener("click", submitInstanceName);
 newInstanceName.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.isComposing) createInstance();
+  if (event.key === "Enter" && !event.isComposing) submitInstanceName();
   if (event.key === "Escape") toggleNewInstanceRow(false);
 });
 
@@ -453,6 +468,7 @@ $("deleteInstanceBtn").addEventListener("click", async () => {
   if (result?.ok) {
     instances = instances.filter((i) => i.id !== instance.id);
     selectedInstanceId = "default";
+    toggleNewInstanceRow(false);
     applyInstance();
     onSettingsChanged();
     toast(`Deleted "${instance.name}".`);
@@ -460,6 +476,21 @@ $("deleteInstanceBtn").addEventListener("click", async () => {
     toast(result?.message || "Could not delete the instance.", true);
   }
 });
+
+// Copying worlds can take a while: the button waits and says so.
+async function runWorldCopy(button, copy) {
+  const label = button.textContent;
+  const instance = currentInstance();
+  button.disabled = true;
+  button.textContent = "Copying…";
+  const result = await copy(instance.id, instance.name).catch(() => null);
+  button.disabled = false;
+  button.textContent = label;
+  if (!result?.cancelled) toast(result?.message || "Could not copy your worlds.", !result?.ok);
+}
+
+$("importBtn").addEventListener("click", (event) => runWorldCopy(event.currentTarget, api.importGame));
+$("backupBtn").addEventListener("click", (event) => runWorldCopy(event.currentTarget, api.backUpWorlds));
 
 // ---------- Mods ----------
 const MAX_EXTRA_MODS = 100;
@@ -479,7 +510,7 @@ function makeButton(label, onClick, extraClass = "") {
 }
 
 // Builds a mod list row with textContent only: Modrinth data is untrusted.
-function modRow({ name, description, iconUrl, meta }, button) {
+function modRow({ name, description, iconUrl, meta }, ...controls) {
   const row = document.createElement("li");
   row.className = "mod-row";
   const icon = document.createElement("img");
@@ -499,7 +530,7 @@ function modRow({ name, description, iconUrl, meta }, button) {
     line.textContent = text;
     info.append(line);
   }
-  row.append(icon, info, button);
+  row.append(icon, info, ...controls);
   return row;
 }
 
@@ -523,13 +554,33 @@ function renderMyMods() {
   $("findModsTitle").textContent = `Find ${info.title}`;
   $("myModsEmpty").textContent = info.empty;
   const skipped = new Map(skippedItems(instance).map((item) => [item.slug, `Left out: ${skippedReason(instance, item)}`]));
-  const rows = instance.extraMods.filter((mod) => mod.type === contentType).map((mod) =>
-    modRow({ name: mod.name, iconUrl: mod.iconUrl, meta: skipped.get(mod.slug) || mod.slug }, makeButton("Remove", () => {
-      instance.extraMods = instance.extraMods.filter((m) => m.slug !== mod.slug);
-      instance.skipped.items = instance.skipped.items.filter((item) => item.slug !== mod.slug);
+  const forgetSkipped = (mod) => {
+    instance.skipped.items = instance.skipped.items.filter((item) => item.slug !== mod.slug);
+  };
+  const rows = instance.extraMods.filter((mod) => mod.type === contentType).map((mod) => {
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "switch";
+    toggle.checked = mod.enabled;
+    toggle.setAttribute("aria-label", `Use ${mod.name}`);
+    toggle.addEventListener("change", () => {
+      mod.enabled = toggle.checked;
+      forgetSkipped(mod);
       onModsChanged();
-    }))
-  );
+      // The list was drawn again: keep the keyboard on the same switch.
+      myModsEl.querySelector(`[data-slug="${CSS.escape(mod.slug)}"] .switch`)?.focus();
+    });
+    const remove = makeButton("Remove", () => {
+      instance.extraMods = instance.extraMods.filter((m) => m.slug !== mod.slug);
+      forgetSkipped(mod);
+      onModsChanged();
+    });
+    const meta = mod.enabled ? skipped.get(mod.slug) || mod.slug : "Turned off";
+    const row = modRow({ name: mod.name, iconUrl: mod.iconUrl, meta }, toggle, remove);
+    row.dataset.slug = mod.slug;
+    row.classList.toggle("off", !mod.enabled);
+    return row;
+  });
   myModsEl.replaceChildren(...rows);
   $("myModsEmpty").hidden = rows.length > 0;
   // Name the instance only once there are several to tell apart.
@@ -1073,7 +1124,7 @@ async function launch() {
       fullscreen: gameFullscreenInput.checked
     },
     launcherBehavior: getLauncherBehavior(),
-    extraMods: currentInstance().extraMods.map(({ slug, name, type }) => ({ slug, name, type }))
+    extraMods: enabledMods(currentInstance()).map(({ slug, name, type }) => ({ slug, name, type }))
   };
 
   let result;
@@ -1298,7 +1349,7 @@ $("copyDiagnostics").addEventListener("click", async () => {
   const text = [
     `Legends Launcher v${systemInfo?.appVersion || "?"}`,
     `OS: ${systemInfo?.osVersion || "?"}, ${formatMemory(systemInfo?.totalMemoryMb || 0)} RAM, ${formatMemory(Number(memoryInput.value))} for Minecraft`,
-    `Minecraft ${versionInput.value.trim() || "?"}, ${PROFILE_INFO[getProfile()].label} profile, ${instance.extraMods.length} added mods/packs`,
+    `Minecraft ${versionInput.value.trim() || "?"}, ${PROFILE_INFO[getProfile()].label} profile, ${enabledMods(instance).length} of ${instance.extraMods.length} added mods/packs on`,
     `Instances: ${instances.length}, signed in: ${currentAuth ? "yes" : "no"}`,
     `Status: ${statusEl.textContent}`
   ].join("\n");
@@ -1401,6 +1452,5 @@ checkInitialAuth();
 loadSystemInfo();
 loadVersions();
 loadAnalyticsSetting();
-refreshServerStatus();
 // News isn't needed for the first frame.
 setTimeout(loadNews, 1200);

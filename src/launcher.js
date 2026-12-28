@@ -148,6 +148,11 @@ function getMinecraftRoot() {
   return path.join(getUserDataBase(), "PrivateCustomMinecraftLauncher", ".minecraft");
 }
 
+// Where the official launcher keeps the game.
+function getOfficialGameDir() {
+  return path.join(getUserDataBase(), ".minecraft");
+}
+
 function getRuntimesDir() {
   return path.join(getUserDataBase(), "PrivateCustomMinecraftLauncher", "runtimes");
 }
@@ -1296,7 +1301,9 @@ async function launchMinecraft(config, hooks) {
   forcePerformanceVideoSettings(gameDir, hooks);
 
   const options = {
-    authorization: auth,
+    // 1.7 and 1.8 ask for the account's properties as text. The sign-in gives an object, which never
+    // reached the game: 1.7.10 took the next word for it and crashed.
+    authorization: { ...auth, user_properties: "{}" },
     root: minecraftRoot,
     version: launchVersion,
     ...(javaPath ? { javaPath } : {}),
@@ -1401,6 +1408,7 @@ module.exports = {
   getMinecraftRoot,
   getRuntimesDir,
   getInstanceDir,
+  getOfficialGameDir,
   getProfileSlugs,
   searchModrinthMods,
   fetchJson,

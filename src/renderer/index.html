@@ -160,7 +160,7 @@
             <div class="instance-row">
               <select id="instanceSelect" class="input" aria-label="Instance"></select>
               <button class="btn" id="newInstanceBtn">New</button>
-              <button class="btn" id="openFolderBtn">Open folder</button>
+              <button class="btn" id="renameInstanceBtn">Rename</button>
               <button class="btn danger" id="deleteInstanceBtn">Delete</button>
             </div>
             <div class="instance-row" id="newInstanceRow" hidden>
@@ -168,7 +168,13 @@
               <button class="btn primary" id="createInstanceBtn">Create</button>
               <button class="btn" id="cancelInstanceBtn">Cancel</button>
             </div>
-            <div class="field-hint">Each instance has its own mods, worlds and options. Game files are shared, so a new one sets up fast.</div>
+            <label class="check-inline" id="copyOptionsRow" hidden><input type="checkbox" id="copyOptions" checked /> <span id="copyOptionsText"></span></label>
+            <div class="instance-row">
+              <button class="btn" id="openFolderBtn">Open folder</button>
+              <button class="btn" id="importBtn" title="Copies worlds, options and servers from the official Minecraft Launcher">Import worlds</button>
+              <button class="btn" id="backupBtn" title="Copies every world to the backups folder of this instance">Back up worlds</button>
+            </div>
+            <div class="field-hint">Each instance has its own mods, worlds, options, server and memory. Game files are shared, so a new one sets up fast.</div>
           </div>
 
           <div class="field">
@@ -233,7 +239,7 @@
           <div class="panel">
             <h3 class="section-title">Memory</h3>
             <div class="range-row">
-              <input id="maxMemoryMb" type="range" min="2048" max="8192" step="512" value="4096" aria-label="Memory" />
+              <input id="maxMemoryMb" type="range" min="2048" max="16384" step="512" value="4096" aria-label="Memory" />
               <span class="range-value" id="memoryValue">4.0 GB</span>
             </div>
             <div class="field-hint" id="memoryHint"></div>
@@ -264,6 +270,15 @@
                 <label><input type="radio" name="launcherBehavior" value="minimize" /><span>Minimize launcher</span></label>
               </div>
               <div class="field-hint">The launcher comes back when the game closes or crashes.</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3 class="section-title">Appearance</h3>
+            <div class="segmented three" role="radiogroup" aria-label="Appearance">
+              <label><input type="radio" name="theme" value="light" checked /><span>Light</span></label>
+              <label><input type="radio" name="theme" value="dark" /><span>Dark</span></label>
+              <label><input type="radio" name="theme" value="system" /><span>Match Windows</span></label>
             </div>
           </div>
 
@@ -324,6 +339,7 @@
   <div class="toast" id="toast" role="alert"></div>
 
   <script src="./scene.js"></script>
+  <script src="./instances.js"></script>
   <script src="./renderer.js"></script>
 </body>
 
